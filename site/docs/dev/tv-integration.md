@@ -223,7 +223,9 @@ jar 地址自动变成 `http://10.0.2.2:9979/spider-latest.jar;md5;…`——不
     `{后端}/api/proxy/danmaku?name={name}&episode={episode}`（`GatewayServer.java:901-954`）
   - **本机网关模式**：跳过上面那条，用内置 node 模块里的 danmu_api——
     `Bridge.installDanmakuHost` 的钩子**每次现查**状态文件（模块端口是探出来的，
-    19341 被占顺延；崩溃重启也可能换端口，缓存住就是"模块在跑、弹幕不出来"）
+    19341 被占顺延；崩溃重启也可能换端口，缓存住就是"模块在跑、弹幕不出来"）。
+    注入值是裸基址 `http://127.0.0.1:<端口>`，宿主按弹弹play 三段式精确选集；
+    不要再拼 Fongmi 模板地址（分集候选按副标题长度容易选错集，#32）。
 
 ---
 

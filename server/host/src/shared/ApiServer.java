@@ -13399,14 +13399,17 @@ public class ApiServer {
      */
     private static final long DANMAKU_HOST_COOLDOWN_BUILTIN_MS = 60 * 60_000L;
 
-    /** 本地软限流：danmu_api 默认 3 次/分钟，命中后直接跳过而不是撞 429 再冷却 5 分钟。 */
+    /** 本地软限流：danmu_api 只对 /api/v2/comment 的未命中缓存请求限 3 次/分钟，命中后直接跳过而不是撞 429。 */
     private static final Map<String, long[]> DANMAKU_HOST_RATE = new ConcurrentHashMap<>();
     private static final int DANMAKU_CUSTOM_RATE_MAX = 3;
     private static final long DANMAKU_CUSTOM_RATE_WINDOW_MS = 60_000L;
     private static final ThreadLocal<Boolean> DM_LOCAL_RATE_SKIPPED = new ThreadLocal<>();
 
-    private static boolean danmakuLocalRateAllow(String host) {
+    private static boolean danmakuLocalRateAllow(String host, String url) {
         if (host == null || host.isEmpty() || !isCustomDanmakuHost(host)) return true;
+        // 上游 danmu_api（worker.js）仅在 /api/v2/comment 未命中缓存时限流；搜索/bangumi 不占额度。
+        if (url == null || !(url.contains("/api/v2/comment/") || url.contains("/api/v2/comment?")
+                || url.contains("/api/v2/extcomment"))) return true;
         long now = System.currentTimeMillis();
         long[] cell = DANMAKU_HOST_RATE.computeIfAbsent(host, k -> new long[]{now, 0});
         synchronized (cell) {
@@ -13420,9 +13423,9 @@ public class ApiServer {
         return true;
     }
 
-    /** 聚合协议（search/bangumi/comment）的统一抓取入口：自建 host 走 3 次/分钟软限流。 */
+    /** 聚合协议（search/bangumi/comment）的统一抓取入口：仅自建 host 的 comment 走 3 次/分钟软限流。 */
     private static String fetchDanmakuAggText(String host, String url, int timeout) {
-        if (!danmakuLocalRateAllow(host)) {
+        if (!danmakuLocalRateAllow(host, url)) {
             DM_LOCAL_RATE_SKIPPED.set(Boolean.TRUE);
             System.err.println("[danmaku] local rate guard skip " + host + " (3/min)");
             return null;
@@ -14895,7 +14898,7 @@ public class ApiServer {
                 // 不是弹弹play 三段式，必须走模板替换后直接取
                 DM_LOCAL_RATE_SKIPPED.remove();
                 String b = isDanmakuTemplate(h)
-                        ? fetchDanmakuByTemplate(h, clean, ep)
+                        ? fetchDanmakuByTemplate(h, clean, ep, part)
                         : fetchDanmakuByProtocol(h, clean, ep, year, part);
                 boolean locallySkipped = Boolean.TRUE.equals(DM_LOCAL_RATE_SKIPPED.get());
                 DM_LOCAL_RATE_SKIPPED.remove();
@@ -14924,7 +14927,7 @@ public class ApiServer {
                     // 不能一律按弹弹play 三段式处理。
                     DM_LOCAL_RATE_SKIPPED.remove();
                     String b = isDanmakuTemplate(h)
-                            ? fetchDanmakuByTemplate(h, clean, epf)
+                            ? fetchDanmakuByTemplate(h, clean, epf, part)
                             : fetchDanmakuByProtocol(h, clean, epf, year, part);
                     boolean locallySkipped = Boolean.TRUE.equals(DM_LOCAL_RATE_SKIPPED.get());
                     DM_LOCAL_RATE_SKIPPED.remove();
@@ -17795,7 +17798,88 @@ public class ApiServer {
      *   <li>候选列表 JSON（{@code [{"name","url"}]}）→ 顺着前几个 url 取 XML</li>
      * </ul>
      */
-    private static String fetchDanmakuByTemplate(String tpl, String name, int episode) {
+    /**
+     * 从 Fongmi 两段式候选名里取分集部分（danmu_api 固定返回
+     * {@code "<animeTitle> - <episodeTitle>"}）。没有该分隔符时返回空串。
+     */
+    private static final java.util.regex.Pattern FONGMI_EP_CN =
+            java.util.regex.Pattern.compile("第\\s*(\\d{1,4})\\s*[集话話期回]");
+    private static final java.util.regex.Pattern FONGMI_EP_CODE =
+            java.util.regex.Pattern.compile(
+                    "(?i)(?:\\d{1,2}|^|[\\s._\\-\\[\\(（])E(?:P)?\\s*(\\d{1,4})\\b");
+    private static final java.util.regex.Pattern FONGMI_TITLE_EP_CUT =
+            java.util.regex.Pattern.compile(
+                    "第\\s*\\d{1,4}\\s*[集话話期回]|(?:^|[\\s._\\-\\[\\(（])E(?:P)?\\s*\\d{1,4}\\b",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern FONGMI_TAIL_NUM =
+            java.util.regex.Pattern.compile("^(\\d{1,4})(?:\\s*$|\\s*[集话話期回]|\\s*[:：.、_\\-—])");
+    private static final java.util.regex.Pattern FONGMI_TAIL_DATE =
+            java.util.regex.Pattern.compile("^\\d{4}\\s*[.\\-/年]\\s*\\d{1,2}.*");
+
+    private static String fongmiEpisodeTail(String raw) {
+        if (raw == null) return "";
+        int dash = raw.lastIndexOf(" - ");
+        return dash > 0 ? raw.substring(dash + 3).trim() : "";
+    }
+
+    /** 只从显式的「第N集/话/期/回」「EPxx」里取集号；取不到返回 -1（不把年份当集号）。 */
+    private static int fongmiExplicitEpisodeNo(String s) {
+        if (s == null || s.trim().isEmpty()) return -1;
+        java.util.regex.Matcher m = FONGMI_EP_CN.matcher(s);
+        if (m.find()) return Math.max(1, parseIntSafe(m.group(1), 1));
+        m = FONGMI_EP_CODE.matcher(s);
+        if (m.find()) return Math.max(1, parseIntSafe(m.group(1), 1));
+        return -1;
+    }
+
+    private static int fongmiCandidateEpisodeNo(String raw) {
+        if (raw == null) return -1;
+        String s = raw.trim();
+        if (s.isEmpty()) return -1;
+        String tail = fongmiEpisodeTail(s);
+        int explicit = fongmiExplicitEpisodeNo(tail.isEmpty() ? s : tail);
+        if (explicit > 0) return explicit;
+        if (tail.isEmpty()) return -1;
+        // 分集标题只有「纯数字 / 数字+集话期回 / 数字+分隔符」才取首个数字：
+        // 4K、1080P、年份、日期里的数字不能被 parseEpisodeNo 的兜底误当集号。
+        java.util.regex.Matcher m = FONGMI_TAIL_NUM.matcher(tail);
+        if (!m.find() || FONGMI_TAIL_DATE.matcher(tail).matches()) return -1;
+        return Math.max(1, parseIntSafe(m.group(1), 1));
+    }
+
+    /**
+     * 候选名/目标片名的比较键：候选先剥掉分集后缀，再把标点、括号、年份做对称归一。
+     *
+     * <p>旧模板打分直接拿 `"片名 - 第7集：很长的副标题"` 整串比前缀/长度：副标题一长、
+     * 集号一位/两位的差别都会左右结果，集号完全不校验，于是「第7集」会命中第8集。
+     */
+    private static String fongmiTemplateTitleKey(String raw, boolean candidate) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.isEmpty()) return "";
+        if (candidate) {
+            int dash = t.lastIndexOf(" - ");
+            if (dash > 0) t = t.substring(0, dash);
+        }
+        // 无 " - " 的候选/Normalize 目标名：从显式分集标记处截断，避免把集号带入片名比较。
+        java.util.regex.Matcher m = FONGMI_TITLE_EP_CUT.matcher(t);
+        if (m.find() && m.start() > 0) t = t.substring(0, m.start());
+        t = stripAnimeMeta(t);
+        t = cleanName(t);
+        return candidateNameKey(t);
+    }
+
+    private static int fongmiTitleScore(String wantKey, String candKey) {
+        if (wantKey == null || wantKey.isEmpty()) return 0;
+        if (candKey == null || candKey.isEmpty()) return 9;
+        if (candKey.equals(wantKey)) return 0;
+        if (candKey.startsWith(wantKey)) return 1;
+        if (candKey.contains(wantKey)) return 2;
+        if (candKey.length() >= 2 && wantKey.contains(candKey)) return 3;
+        return 4;
+    }
+
+    private static String fetchDanmakuByTemplate(String tpl, String name, int episode, String part) {
         try {
             String url = tpl
                     .replace("{name}", URLEncoder.encode(name, "UTF-8"))
@@ -17809,40 +17893,56 @@ public class ApiServer {
             /*
              * Fongmi 两段式：先给候选列表，再逐个取 XML。
              *
-             * ★ 但不取第一个 —— 实测 danmu_api 对「三体」给的首个候选是
-             * 「我的三体 第四季(2024)」（另一部片子，只有 10 条），而正片
-             * 「三体(2022)」排在第 2 个（上万条）。Fongmi 的 search() 直接
-             * findFirst()，所以它也会挑错；这里按片名匹配优先。
+             * ★ 但不盲取第一个或只按含片名挑 —— 实测 danmu_api 对「三体」首个候选是
+             * 「我的三体 第四季(2024)」（另一部片子），而对分集剧候选名都带分集副标题，
+             * 只比原串前缀/长度会被「第8集」的长副标题带偏。这里按：
+             *   1) 集号（及上/下分段）匹配严格优先于错集号；未知排在错集号前；
+             *   2) 片名比较键（剥分集后缀 + 对称归一）的相等/前缀/包含档位；
+             *   3) 比较键长度（越短越像正片），同分保留上游顺序（越靠前越优先）。
              */
             JSONArray arr = new JSONArray(t);
-            /*
-             * 候选打分（越小越好）：
-             *   0 = 候选名**以片名开头**（"三体(2022)"）
-             *   1 = 只是**包含**片名（"我的三体 第四季" —— 实测会抢走 0 分位）
-             *   2 = 都不沾
-             * 同分时名字更短的优先（剧名后面挂的字越少越可能是正片）。
-             */
-            String want = name.replace(" ", "").trim();
-            int best = 0;
+            String wantKey = fongmiTemplateTitleKey(name, false);
+            int best = -1;
             int bestScore = Integer.MAX_VALUE;
             int bestLen = Integer.MAX_VALUE;
-            for (int i = 0; i < Math.min(arr.length(), 8); i++) {
+            // 全量扫描：danmu_api 可能返回上百条分集候选，正确分集不一定在前 8 条里。
+            for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
-                String cn = o.optString("name", "").replace(" ", "").trim();
-                if (cn.isEmpty()) continue;
-                int score = cn.startsWith(want) ? 0 : (cn.contains(want) ? 1 : 2);
-                if (score < bestScore || (score == bestScore && cn.length() < bestLen)) {
+                String rawName = o.optString("name", "").trim();
+                if (rawName.isEmpty()) continue;
+                String candKey = fongmiTemplateTitleKey(rawName, true);
+                int titleScore = fongmiTitleScore(wantKey, candKey);
+                int candEp = fongmiCandidateEpisodeNo(rawName);
+                String tail = fongmiEpisodeTail(rawName);
+                int epScore;
+                if (episode > 0 && candEp == episode) {
+                    String candPart = parseEpisodePart(tail.isEmpty() ? rawName : tail);
+                    boolean targetHasPart = part != null && !part.isEmpty();
+                    boolean candHasPart = !candPart.isEmpty();
+                    if (!targetHasPart && !candHasPart) epScore = 0;
+                    else if (targetHasPart && candHasPart) epScore = candPart.equals(part) ? 0 : 3;
+                    else epScore = 1;
+                } else if (candEp < 0) {
+                    epScore = 2;
+                } else {
+                    epScore = 4;
+                }
+                int score = epScore * 8 + titleScore;
+                int len = candKey.length();
+                if (score < bestScore || (score == bestScore && len < bestLen)) {
                     best = i;
                     bestScore = score;
-                    bestLen = cn.length();
+                    bestLen = len;
                 }
             }
             // 先试命中的那个，失败再依次试其余（最多 3 个，别把预算耗尽）
-            int[] order = new int[Math.min(arr.length(), 3)];
+            int limit = Math.min(arr.length(), 3);
+            if (limit == 0) return null;
+            int[] order = new int[limit];
             int n = 0;
-            order[n++] = best;
-            for (int i = 0; i < Math.min(arr.length(), 3) && n < order.length; i++) {
+            if (best >= 0) order[n++] = best;
+            for (int i = 0; i < limit && n < order.length; i++) {
                 if (i != best) order[n++] = i;
             }
             for (int k = 0; k < n; k++) {

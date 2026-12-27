@@ -802,11 +802,13 @@ enum NodeBridge {
 
     /// 写 data/danmaku-host.txt（宿主每次弹幕请求重读它）。
     private static func writeHostFile() {
-        let tpl = "http://127.0.0.1:\(port)/api/v2/fongmi/danmaku?name={name}&episode={episode}"
+        // 裸基址：宿主按弹弹play 三段式取分集，与飞牛/自建后端口径一致；
+        // 不走 /api/v2/fongmi/danmaku 模板（候选列表按分集副标题易选错集）。
+        let base = "http://127.0.0.1:\(port)"
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let f = docs.appendingPathComponent("gateway/danmaku-host.txt")
         do {
-            try tpl.write(to: f, atomically: true, encoding: .utf8)
+            try base.write(to: f, atomically: true, encoding: .utf8)
             LaunchLog.write("[node] healthy; danmaku host injected")
             // 证明本次启动是健康的：下次手动重启不会被 crashLooping 误判
             UserDefaults.standard.set(true, forKey: wasHealthyKey)

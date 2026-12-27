@@ -62,7 +62,8 @@ iOS 要对齐这条，拆成两问：
 
 **接口已经现成**：宿主侧 `ApiServer` 认 `meow.danmaku.bundled` 系统属性
 （`bundledDanmakuHost()`，与 TV 的 `Bridge.installDanmakuHost` 等价），
-值形如 `http://127.0.0.1:<port>/api/v2/fongmi/danmaku?name={name}&episode={episode}`。
+值形如裸基址 `http://127.0.0.1:<port>`（宿主按弹弹play 三段式取分集，与飞牛/自建一致；
+不要写 `/api/v2/fongmi/danmaku` 模板，候选列表按分集副标题容易选错集）。
 所以 iOS 侧只要：起 node → 探到端口 → 设这个属性（JNI 里一句
 `System.setProperty` 即可），宿主立刻改用端内弹幕源。
 
@@ -114,9 +115,9 @@ iOS 要对齐这条，拆成两问：
   `prepare-danmu-payload.sh` 解开成 `build/danmu-api` 打进 IPA，~40MB），
   首次启动拷到 Documents 再跑。
 - **接法**：node 起在 `127.0.0.1:19321`（`DANMU_API_PORT`/`DANMU_API_BIND`/
-  `DANMU_API_PROXY_PORT=0`/`SOURCE_ORDER` 与 TV manifest 一致）；探活通过后把
-  `http://127.0.0.1:19321/api/v2/fongmi/danmaku?name={name}&episode={episode}`
-  写进 `gateway/danmaku-host.txt`，宿主 `bundledDanmakuHost()` 每次请求重读这个文件。
+  `DANMU_API_PROXY_PORT=0`/`SOURCE_ORDER` 与 TV manifest 一致）；探活通过后把裸基址
+  `http://127.0.0.1:19321` 写进 `gateway/danmaku-host.txt`，宿主 `bundledDanmakuHost()`
+  每次请求重读这个文件并按弹弹play 三段式取分集。
   **为什么走文件而不是 JNI 设系统属性**：node 比 JVM 晚起，属性只能设一次、
   异常难兜底；文件是壳与宿主之间唯一不依赖 JNI 的通道。
 - **失败兜底**：载荷没打进包 / node 起不来 / 端口不通 → 只写日志，宿主继续用

@@ -207,7 +207,9 @@ describe('弹幕运行时：nodejs-mobile + danmu_api 载荷', () => {
     expect(projectYml).toContain('NodeMobile.framework')
     expect(danmuScript).toContain('danmu_api/server.js')
     expect(nodeBridge).toContain('@_silgen_name("node_start")')
-    expect(nodeBridge).toContain('/api/v2/fongmi/danmaku')
+    // 写裸基址走弹弹play三段式；不要注入 fongmi 模板（分集候选易选错集，#32）
+    expect(nodeBridge).toContain('let base = "http://127.0.0.1:\\(port)"')
+    expect(nodeBridge).not.toContain('/api/v2/fongmi/danmaku?name=')
     expect(nodeBridge).toContain('danmaku-host.txt')
     // 宿主读文件（不是 JNI 设属性）：node 比 JVM 晚起，文件随时生效
     expect(host).toContain('danmaku-host.txt')

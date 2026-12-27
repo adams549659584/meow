@@ -830,8 +830,9 @@ public final class GatewayServer {
                 if (!com.meow.tv.runtime.RuntimeModuleHost.nodeInstalled(appCtx)) return "";
                 if (!com.meow.tv.runtime.RuntimeModuleState.enabled(appCtx)) return "";
                 int p = com.meow.tv.runtime.RuntimeModuleState.port(appCtx);
-                return "http://127.0.0.1:" + p
-                        + "/api/v2/fongmi/danmaku?name={name}&episode={episode}";
+                // 注入裸基址走弹弹play 三段式（与飞牛/自建一致）；不要拼 fongmi 模板，
+                // 模板候选列表按分集副标题选错集时无法在列表层可靠纠偏。
+                return "http://127.0.0.1:" + p;
             } catch (Throwable t) {
                 return "";
             }
