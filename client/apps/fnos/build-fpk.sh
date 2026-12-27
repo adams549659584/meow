@@ -337,7 +337,10 @@ FPK_BYTES="$(stat -c%s "$OUT/meow_${VER}_${PLATFORM}.fpk")"
 # 逐文件对账（对比 1.5.11 的 arm 包）涨的是真实内容，不是失控依赖：
 # d2j-smali +200KB（dex 部分转换）、pyrt vendor pycryptodome ascon +300KB、web dist ~+0.3MB。
 # 仍留约 2.7MiB 余量；单次涨过 3MB 就该按下面的提示查大依赖。
-FPK_MAX_MIB="${FPK_MAX_MIB:-48}"
+# 48 → 51（2026-12-27）：1.6.12 弹幕载荷升级到上游 1.22.5，随包插件体积 11.0MB→13.2MB（+2.2MB），
+# x86 实测 48.1MiB / arm 约 46.6MiB；涨的是 danmu 上游代码与纯 JS 依赖，不是误打包大依赖。
+# 仍留约 2.9MiB 余量；单次涨过 3MB 就该按下面的提示查大依赖。
+FPK_MAX_MIB="${FPK_MAX_MIB:-51}"
 if [ "$FPK_BYTES" -gt $((FPK_MAX_MIB * 1048576)) ]; then
     echo "fpk 体积 $(awk -v b="$FPK_BYTES" 'BEGIN{printf "%.1f", b/1048576}')MiB 超过绊线 ${FPK_MAX_MIB}MiB。" >&2
     echo "先看是不是有大依赖被顺手打进包（参考 dex2jar 裁剪：deploy/scripts/fetch-dex2jar.sh）。" >&2
