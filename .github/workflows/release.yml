@@ -429,8 +429,11 @@ jobs:
   # 产物名 MeowTV_03_ios_*.ipa（另留固定名 Meow-unsigned.ipa）由 publish 的 `*.ipa` 收进主 Release。
   ios:
     name: iOS IPA
-    needs: plan
-    if: ${{ needs.plan.outputs.ios == 'true' }}
+    # 依赖 plugins：下载本次构建的 danmu-payload，避免 iOS 嵌到上一版弹幕载荷。
+    # plugins 跳过（如仅 iOS 链）时 result=skipped，仍允许 iOS 走最新 Release 资产回退；
+    # 但插件真实失败/取消时不继续，避免把不完整产物打进正式 Release。
+    needs: [plan, plugins]
+    if: ${{ !cancelled() && needs.plan.outputs.ios == 'true' && needs.plugins.result != 'failure' && needs.plugins.result != 'cancelled' }}
     uses: ./.github/workflows/_ios.yml
     with:
       # 把 plan 解析出的版本传进去：IPA 的 CFBundleShortVersionString 以它为准

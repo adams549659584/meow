@@ -1937,8 +1937,9 @@ public class TvBridge {
     /**
      * 指定载荷的状态：{"id","installed","version","dir","previous","rollbackAvailable"}。
      *
-     * <p>drpy-engines 额外给 bundled/payloadInstalled/source：APK 自带的引擎也算
-     * 「已安装」，界面要拿它的版本和清单比较，不能因为还没下载过载荷就跳过检查。
+     * <p>drpy-engines / danmu-payload 额外给 bundled/payloadInstalled/source：
+     * APK 自带的随包版本也算「已安装」，界面要拿它的版本和清单比较、显示当前
+     * 用的是随包还是已下载版本，不能因为还没下载过载荷就跳过检查/显示未安装。
      */
     @JavascriptInterface
     public String payloadStateFor(String id) {
@@ -1969,6 +1970,15 @@ public class TvBridge {
                 // 随包引擎也算可用：界面据此允许「检查更新/下载安装」
                 o.put("installed", !active.isEmpty());
                 o.put("source", dir != null ? "payload" : "apk");
+            } else if (com.meow.tv.runtime.RuntimePayloadHost.PKG_ID.equals(pid)) {
+                String bundled = com.meow.tv.runtime.RuntimePayloadHost.bundledDanmuVersion(ctx);
+                String installedVer = dir == null ? "" : dir.getName();
+                String active = !installedVer.isEmpty() ? installedVer : bundled;
+                o.put("bundled", bundled);
+                o.put("payloadInstalled", dir != null);
+                o.put("version", active);
+                o.put("installed", !active.isEmpty());
+                o.put("source", dir != null ? "payload" : (bundled.isEmpty() ? "" : "apk"));
             }
             return o.toString();
         } catch (Throwable t) {
@@ -2158,6 +2168,24 @@ public class TvBridge {
             String ver = com.meow.tv.runtime.RuntimePayloadHost.rollback(
                     activity.getApplicationContext(), pid);
             android.util.Log.i("MeowTv", "payloadRollback " + pid + " -> " + ver);
+            restartNodeService();
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("ok", true);
+            o.put("version", ver);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
+        }
+    }
+
+    /** 放弃已下载版本，恢复使用 APK 随包载荷（用户想回内置版时不用重装 APK）。 */
+    @JavascriptInterface
+    public String payloadReset(String id) {
+        try {
+            String pid = payloadId(id);
+            String ver = com.meow.tv.runtime.RuntimePayloadHost.resetToBundled(
+                    activity.getApplicationContext(), pid);
+            android.util.Log.i("MeowTv", "payloadReset " + pid + " -> bundled " + ver);
             restartNodeService();
             org.json.JSONObject o = new org.json.JSONObject();
             o.put("ok", true);

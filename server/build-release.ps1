@@ -4,7 +4,7 @@
 #   release/
 #   ├── packages.json              ← 插件源清单（应用读这个）
 #   ├── apiserver-0.8.0.zip
-#   ├── danmu-api-1.0.0.zip
+#   ├── danmu-api-1.22.5.zip        ← 版本跟随 deploy/payloads/danmu.json 的 upstreamTag
 #   └── node-22.18.0.zip
 #
 # 前置：先跑 build-plugin.ps1 和 build-plugin-danmu.ps1 生成 build/plugins/

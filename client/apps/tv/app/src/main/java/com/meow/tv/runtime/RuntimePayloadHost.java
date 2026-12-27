@@ -5,6 +5,7 @@ import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -171,6 +172,35 @@ public final class RuntimePayloadHost {
     /** 各载荷在 APK 内的随包兜底版本；没有随包版本的载荷返回空串。 */
     private static String bundledVersion(Context ctx, String id) {
         if (ENGINES_ID.equals(id)) return bundledEnginesVersion(ctx);
+        if (PKG_ID.equals(id)) return bundledDanmuVersion(ctx);
+        return "";
+    }
+
+    /**
+     * APK 自带弹幕载荷的版本（读 assets/node-payload-danmu.zip 根目录 manifest.json）。
+     * 内置包现在也声明版本，用户才能看到「当前用随包 vX」并自行决定是否下载最新在线版。
+     */
+    public static String bundledDanmuVersion(Context ctx) {
+        try (ZipInputStream zin = new ZipInputStream(
+                ctx.getAssets().open("node-payload-danmu.zip"))) {
+            ZipEntry e;
+            byte[] buf = new byte[8192];
+            while ((e = zin.getNextEntry()) != null) {
+                if (!"manifest.json".equals(e.getName())) continue;
+                ByteArrayOutputStream bout = new ByteArrayOutputStream();
+                int n;
+                int total = 0;
+                while ((n = zin.read(buf)) > 0 && total < 65536) {
+                    bout.write(buf, 0, Math.min(n, 65536 - total));
+                    total += n;
+                }
+                String raw = new String(bout.toByteArray(), "UTF-8").trim();
+                if (raw.isEmpty()) return "";
+                return new JSONObject(raw).optString("version", "").trim();
+            }
+        } catch (Throwable ignored) {
+            /* 老 APK 没 manifest：返回空串，界面仍提示未安装/无随包版本 */
+        }
         return "";
     }
 
@@ -310,6 +340,22 @@ public final class RuntimePayloadHost {
         writeText(new File(rootDir, "previous"), cur == null ? "" : cur);
         writeText(new File(rootDir, "current"), prev);
         return prev;
+    }
+
+    /**
+     * 放弃所有已下载版本，恢复使用 APK 随包兜底版本（用户想用内置版时不必重装 APK）。
+     * 返回随包版本号。
+     */
+    public static String resetToBundled(Context ctx, String id) throws Exception {
+        Spec spec = requireSpec(id);
+        String bundled = bundledVersion(ctx, id);
+        if (bundled.isEmpty()) throw new Exception("APK 没有可用的随包版本");
+        File rootDir = new File(ctx.getFilesDir(), spec.rootDir);
+        File[] fs = rootDir.listFiles();
+        if (fs != null) {
+            for (File f : fs) deleteTree(f);
+        }
+        return bundled;
     }
 
     // ---------------------------------------------------------------- 内部

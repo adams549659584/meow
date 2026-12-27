@@ -1,10 +1,12 @@
 {
   "_comment": [
-    "danmu 插件来自不入库的上游源码（research/upstream/danmu_api）。",
+    "danmu 插件来自不入库的上游源码（research/upstream/danmu_api），必须检出到 upstreamTag 指定的正式 tag，不要用 main。",
+    "版本号 = upstreamTag 去掉 v，并与 server/plugin-manifests/danmu-api.manifest.json 的 version 对账。",
     "源码不存在时 verify.ps1 只提示跳过，不阻断公开构建；存在时才做覆盖与产物对账。",
-    "上游的服务代码在 danmu_api/ 子目录；TV 的 node-payload-danmu.zip 是打过补丁的入库 zip，不能按这份源码逐字节比对。"
+    "上游的服务代码在 danmu_api/ 子目录；TV 的 node-payload-danmu.zip 与在线 zip 都走 server/danmu-payload-tool.mjs 的同一套裁剪与补丁。"
   ],
   "id": "danmu",
+  "upstreamTag": "v1.22.5",
   "optionalSource": true,
   "source": "research/upstream/danmu_api",
   "include": [
@@ -18,14 +20,26 @@
     "netlify/*",
     "forward",
     "forward/*",
+    "scripts",
+    "scripts/*",
     "test",
     "test/*",
     "tests",
     "tests/*",
+    "danmu_api/test",
+    "danmu_api/test/*",
+    "danmu_api/tests",
+    "danmu_api/tests/*",
     "vercel.json",
     "netlify.toml",
     "wrangler.toml",
     "edgeone.json",
+    "build-forward-widget.js",
+    "Dockerfile",
+    "README.md",
+    "README.hf.md",
+    "LICENSE",
+    "package-lock.json",
     ".git/*",
     ".*",
     ".*/*",
@@ -43,7 +57,8 @@
     "*_danmu_api_*.zip"
   ],
   "compareExclude": [
-    "danmu_api/utils/server-listen-util.js"
+    "danmu_api/utils/server-listen-util.js",
+    "danmu_api/server.js"
   ],
   "targets": [
     "win-plugin",

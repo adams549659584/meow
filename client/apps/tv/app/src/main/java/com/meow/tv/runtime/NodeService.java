@@ -113,7 +113,7 @@ public class NodeService extends Service {
                 android.util.Log.i("MeowNode", "payload: downloaded "
                         + payload.getName() + " @ " + payload.getAbsolutePath());
             } else {
-                payload = unpackZip("node-payload-danmu.zip", "node-danmu");
+                payload = unpackBundledDanmu();
                 if (payload != null) {
                     android.util.Log.i("MeowNode", "payload: bundled assets（未下载或下载版不可用）");
                 }
@@ -536,6 +536,66 @@ public class NodeService extends Service {
         } catch (Throwable t) {
             android.util.Log.w("MeowNode", "write .env failed", t);
         }
+    }
+
+    /**
+     * 解压 APK 随包弹幕载荷，随包版本变化时必须刷新旧解压目录。
+     *
+     * <p>旧实现用 `.done` 幂等跳过：升级 APK 后 files/node-danmu 仍留在上一版，
+     * 界面显示随包 v1.22.5、Node 实际却跑旧 1.0.0（issue #31 的 1.22.5 内置包
+     * 更新后实测踩到）。保留 config 目录（用户配置/其他源 .env），其余整目录
+     * 换新；版本标记写在解压目录内，重新安装/恢复内置也会按当前 APK 刷新。
+     */
+    private File unpackBundledDanmu() {
+        String want = RuntimePayloadHost.bundledDanmuVersion(getApplicationContext());
+        String marker = want.isEmpty() ? "legacy" : want;
+        File dir = new File(getFilesDir(), "node-danmu");
+        File markerFile = new File(dir, ".bundled-version");
+        if (marker.equals(readTextFile(markerFile))) {
+            return dir;
+        }
+        File cfgBak = new File(getFilesDir(), "node-danmu-config.bak");
+        deleteTree(cfgBak);
+        boolean preserved = false;
+        File cfg = new File(dir, "config");
+        if (cfg.isDirectory()) {
+            try {
+                preserved = cfg.renameTo(cfgBak);
+            } catch (Throwable ignored) {
+                /* 保不住配置也不阻断刷新 */
+            }
+        }
+        deleteTree(dir);
+        File ok = unpackZipTo("node-payload-danmu.zip", dir);
+        if (ok == null) {
+            deleteTree(dir);
+            if (preserved) {
+                // 刷新失败恢复旧配置备份，至少不让下一次启动再丢配置
+                try {
+                    if (dir.mkdirs() || dir.isDirectory()) cfgBak.renameTo(new File(dir, "config"));
+                } catch (Throwable ignored) { /* ignore */ }
+            }
+            deleteTree(cfgBak);
+            return null;
+        }
+        if (preserved) {
+            try {
+                // 旧 config 覆盖新 zip 默认值（overlayTree 逐文件覆盖）；新版本新增的默认文件保留
+                overlayTree(cfgBak, new File(dir, "config"));
+            } catch (Throwable t) {
+                android.util.Log.w("MeowNode", "restore bundled danmu config failed", t);
+            }
+            deleteTree(cfgBak);
+        }
+        try (FileOutputStream fos = new FileOutputStream(markerFile)) {
+            fos.write(marker.getBytes("UTF-8"));
+        } catch (Throwable t) {
+            android.util.Log.w("MeowNode", "write bundled danmu version failed", t);
+        }
+        android.util.Log.i("MeowNode", "bundled danmu refreshed -> " + marker + " @ " + dir);
+        com.meow.tv.ProcessLog.append(getApplicationContext(), "info", "node",
+                "bundled danmu refreshed -> " + marker);
+        return dir;
     }
 
     /**

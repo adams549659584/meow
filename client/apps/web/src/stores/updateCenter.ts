@@ -133,6 +133,12 @@ export const payloadLatest = ref<{
 } | null>(null)
 export const payloadCurrent = ref('')
 export const payloadInstalled = ref(false)
+/** 随包内置版本（老 APK 可能为空） */
+export const payloadBundled = ref('')
+/** 当前生效来源：apk = 随包内置，payload = 已下载在线版 */
+export const payloadSource = ref('')
+/** 可回滚的上一版版本号（没有为空） */
+export const payloadPrevious = ref('')
 /** 是否读过载荷安装状态（本地桥，无网络） */
 export const payloadChecked = ref(false)
 /** 本次会话是否真的比对过载荷版本（与 payloadChecked 分开，理由同模块） */
@@ -666,6 +672,13 @@ export function refreshPayloadState(): void {
     payloadChecked.value = true
     payloadInstalled.value = !!st.installed
     payloadCurrent.value = String(st.version || '')
+    payloadBundled.value = String(st.bundled || '')
+    payloadSource.value = String(st.source || '')
+    payloadPrevious.value = st.rollbackAvailable ? String(st.previous || '') : ''
+    // 已在更新前水合出的「可更新」，装完/换回内置后如果不再比当前新就清掉
+    if (payloadLatest.value && !isNewer(payloadLatest.value.version, payloadCurrent.value)) {
+      payloadLatest.value = null
+    }
     // 已卸载：清掉水合出来的「可更新」（理由同 node 模块）
     if (!st.installed) {
       payloadLatest.value = null

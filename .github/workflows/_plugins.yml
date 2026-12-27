@@ -81,7 +81,8 @@ jobs:
           V='${{ inputs.plugins_only }}'
           [ -z "$V" ] && V=all
           echo "v=${V//,/-}" >> "$GITHUB_OUTPUT"
-          # danmu/ffmpeg 上游是滚动源，周更缓存键必须随 ISO 周变化，否则旧插件 zip 会和新上游源码对账失败。
+          # ffmpeg 上游仍是滚动源，周更缓存键要随 ISO 周变化；danmu 改为跟随正式 tag，
+          # 在下面 ck 里把 tag 也写进缓存键（tag 变了不能复用旧源码缓存）。
           echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
       - name: 恢复插件产物缓存
@@ -97,7 +98,7 @@ jobs:
           #   会出现"改了裁剪清单却复用旧 zip"——和上面 manifests 那次同款事故。
           # ★ pyrt（2026-11-26 补）：产物是「pyrt.py + vendor/ 里 pip 装好的依赖」，
           #   这两个输入都不在旧键里 → 改了 pyrt.py / requirements.txt 会复用旧 zip。
-          key: plugins-${{ runner.os }}-${{ steps.slug.outputs.week }}-${{ steps.slug.outputs.v }}-${{ hashFiles('client/package.json', 'deploy/units.json', 'deploy/payloads/**', 'server/build-plugin.ps1', 'server/build-plugin-danmu.ps1', 'server/build-plugin-drpy.ps1', 'server/build-payload-drpy-engines.ps1', 'server/build-release.ps1', 'server/build-plugin-ffmpeg.ps1', 'server/build-plugin-pyrt.ps1', 'server/pyrt/**', 'server/plugin-manifests/**', 'server/host/src/**', 'server/host/guard-libs/**', 'server/tools/guard/**', 'server/drpy/**') }}
+          key: plugins-${{ runner.os }}-${{ steps.slug.outputs.week }}-${{ steps.slug.outputs.v }}-${{ hashFiles('client/package.json', 'deploy/units.json', 'deploy/payloads/**', 'server/build-plugin.ps1', 'server/build-plugin-danmu.ps1', 'server/build-plugin-danmu-macos.sh', 'server/danmu-payload-tool.mjs', 'server/build-plugin-drpy.ps1', 'server/build-payload-drpy-engines.ps1', 'server/build-release.ps1', 'server/build-plugin-ffmpeg.ps1', 'server/build-plugin-pyrt.ps1', 'server/pyrt/**', 'server/plugin-manifests/**', 'server/host/src/**', 'server/host/guard-libs/**', 'server/tools/guard/**', 'server/drpy/**') }}
 
       # ── 静态载荷缓存（2026-11-13 新增）────────────────────────────────
       # 有两类"与代码无关、却每版都重新下载/重建"的东西，实测占本 job 一半：
@@ -115,6 +116,9 @@ jobs:
                | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
           echo "tv=$TV" >> "$GITHUB_OUTPUT"
           echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          DANMU_TAG=$(node -p "require('./deploy/payloads/danmu.json').upstreamTag")
+          [ -n "$DANMU_TAG" ] || { echo "missing danmu upstreamTag" >&2; exit 1; }
+          echo "danmu=$DANMU_TAG" >> "$GITHUB_OUTPUT"
 
       - name: 缓存 ffmpeg 包与 danmu 上游（周更）
         if: ${{ steps.pcache.outputs.cache-hit != 'true' && inputs.plugins_only == '' }}
@@ -123,7 +127,7 @@ jobs:
           path: |
             build/.tmp/ffmpeg-dl
             research/upstream/danmu_api
-          key: plugins-ext-${{ runner.os }}-${{ steps.ck.outputs.week }}
+          key: plugins-ext-${{ runner.os }}-${{ steps.ck.outputs.week }}-${{ steps.ck.outputs.danmu }}
 
       # danmu 插件需要上游源码（不入库）：浅克隆一次，拿不到就跳过该插件
       - name: 准备 danmu 上游源码
@@ -131,12 +135,25 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
+          $contract = Get-Content 'deploy/payloads/danmu.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $tag = ([string]$contract.upstreamTag).Trim()
+          if (-not $tag) { throw 'deploy/payloads/danmu.json 缺 upstreamTag' }
           $dst = 'research/upstream/danmu_api'
-          if (Test-Path $dst) { Write-Host '已存在'; exit 0 }
+          if (Test-Path $dst) {
+            $got = git -C $dst describe --tags --exact-match 2>$null
+            if ($LASTEXITCODE -eq 0 -and "$got".Trim() -eq $tag) {
+              Write-Host "已存在正式 tag $tag"
+              exit 0
+            }
+            Write-Host "已有目录不是 $tag（当前 $got），重拉"
+            Remove-Item $dst -Recurse -Force
+          }
           New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
-          git clone --depth 1 https://github.com/huangxd-/danmu_api.git $dst
+          git clone --depth 1 --branch $tag https://github.com/huangxd-/danmu_api.git $dst
+          if ($LASTEXITCODE -ne 0) { throw "克隆上游 tag $tag 失败" }
           Push-Location $dst
           npm install --omit=dev --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "上游 $tag npm install 失败" }
           Pop-Location
 
       # dex2jar：apiserver 插件每次要下 ~20MB 再裁剪，实测 30.6s，占本 job 约三分之一。
@@ -294,6 +311,17 @@ jobs:
           name: plugins
           path: ${{ runner.temp }}/plugins-out/**
           if-no-files-found: error
+
+      # iOS 打包要嵌同一份 danmu 载荷；单独传一个小 artifact，免得 iOS job 下载整个
+      # plugins（含 ffmpeg ~100MB）。手动单独打 iOS 时没有这个 artifact，脚本会回退到
+      # 最新 Release 的 packages.json。
+      - name: 上传弹幕载荷（供 iOS 打包）
+        if: ${{ inputs.plugins_only == '' || contains(inputs.plugins_only, 'danmu') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: danmu-payload
+          path: ${{ runner.temp }}/plugins-out/MeowTV_04_win_danmu_api_*.zip
+          if-no-files-found: warn
 
       # 预编译 class 给 Docker 用（见 _docker.yml）：.class 与 CPU 架构无关，
       # 复用它可以省掉 apiserver 镜像里 arm64 的 javac（QEMU 下实测 162.7s）。

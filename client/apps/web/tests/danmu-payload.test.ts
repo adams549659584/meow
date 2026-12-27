@@ -53,7 +53,7 @@ describe('弹幕载荷独立资产', () => {
       'client/apps/tv/app/src/main/java/com/meow/tv/runtime/NodeService.java',
     )
     const downloaded = src.indexOf('RuntimePayloadHost.currentDir')
-    const assets = src.indexOf('unpackZip("node-payload-danmu.zip"')
+    const assets = src.indexOf('unpackBundledDanmu()')
     expect(downloaded).toBeGreaterThan(-1)
     expect(assets).toBeGreaterThan(downloaded)
   })
@@ -70,5 +70,79 @@ describe('弹幕载荷独立资产', () => {
     // （2026-11-13 .77 实测：日志 ready 了但 payloadApply 从没被调用）
     expect(src).toContain('已开始下载')
     expect(src).toMatch(/try \{\s*const o = JSON\.parse\(rawStart\)/)
+  })
+})
+
+describe('issue #31：danmu 载荷版本、内置版本、更新安装与 ICU', () => {
+  it('版本跟随上游正式 tag，并与 manifest 对账', () => {
+    const contract = JSON.parse(read('deploy/payloads/danmu.json')) as {
+      upstreamTag?: string
+    }
+    const manifest = JSON.parse(
+      read('server/plugin-manifests/danmu-api.manifest.json'),
+    ) as { version?: string }
+    expect(contract.upstreamTag).toMatch(/^v\d+\.\d+\.\d+$/)
+    expect(manifest.version).toBe(String(contract.upstreamTag).replace(/^v/, ''))
+    const tool = read('server/danmu-payload-tool.mjs')
+    expect(tool).toContain('upstreamTag')
+    expect(tool).toContain('assertSourceTag')
+    expect(tool).toContain('DANMU_API_PROXY_PORT')
+    expect(tool).toContain('DANMU_API_BIND')
+  })
+
+  it('CI 按 tag 克隆，不再 rolling main', () => {
+    const plugins = read('.github/workflows/_plugins.yml')
+    const mac = read('.github/workflows/_pc_macos.yml')
+    expect(plugins).toContain('--branch $tag')
+    expect(plugins).not.toContain('git clone --depth 1 https://github.com/huangxd-/danmu_api.git')
+    expect(mac).toContain('--branch "$TAG"')
+    expect(mac).not.toContain('git clone --depth 1 https://github.com/huangxd-/danmu_api.git')
+  })
+
+  it('内置载荷声明版本，TV 桥把它当已安装并暴露随包/下载来源', () => {
+    const host = read(
+      'client/apps/tv/app/src/main/java/com/meow/tv/runtime/RuntimePayloadHost.java',
+    )
+    const bridge = read('client/apps/tv/app/src/main/java/com/meow/tv/TvBridge.java')
+    expect(host).toContain('bundledDanmuVersion')
+    expect(host).toContain('resetToBundled')
+    expect(bridge).toContain('bundledDanmuVersion')
+    expect(bridge).toContain('payloadReset')
+    expect(bridge).toContain('o.put("source", dir != null ? "payload" : (bundled.isEmpty() ? "" : "apk"))')
+    const store = read('client/apps/web/src/stores/updateCenter.ts')
+    expect(store).toContain('payloadBundled')
+    expect(store).toContain('payloadSource')
+    // 升级 APK 后必须按 assets 里的版本刷新旧解压目录，不能只靠 .done 幂等跳过
+    const nodeService = read(
+      'client/apps/tv/app/src/main/java/com/meow/tv/runtime/NodeService.java',
+    )
+    expect(nodeService).toContain('payload = unpackBundledDanmu();')
+    expect(nodeService).toContain('bundledDanmuVersion')
+    expect(nodeService).toContain('.bundled-version')
+  })
+
+  it('设置页显示随包/下载版本，支持回滚与恢复内置', () => {
+    const settings = read('client/apps/web/src/views/SettingsView.vue')
+    expect(settings).toContain('（随包内置）')
+    expect(settings).toContain("payloadRollback('danmu-payload')")
+    expect(settings).toContain("payloadReset('danmu-payload')")
+    expect(settings).toContain('恢复内置 v{{ payloadBundled }}')
+  })
+
+  it('TV 与 iOS 的 node 入口都带无 ICU TextDecoder 兜底', () => {
+    const tvEntry = read('client/apps/tv/app/src/main/assets/meow-entry.cjs')
+    const iosBridge = read('client/apps/ios/Meow/NodeBridge.swift')
+    expect(tvEntry).toContain('__meowTextDecoderShim')
+    expect(tvEntry).toContain('ERR_NO_ICU')
+    expect(iosBridge).toContain('__meowTextDecoderShim')
+    expect(iosBridge).toContain('ERR_NO_ICU')
+  })
+
+  it('iOS 准备脚本从本次产物或 packages.json 解析当前版本，不再写死 1.0.0', () => {
+    const script = read('client/apps/ios/scripts/prepare-danmu-payload.sh')
+    expect(script).toContain('danmu-payload-tool.mjs')
+    expect(script).toContain('packages.json')
+    expect(script).toContain('danmu-artifact')
+    expect(script).not.toContain('VERSION="${DANMU_PAYLOAD_VERSION:-1.0.0}"')
   })
 })

@@ -5,53 +5,26 @@
 #   build/plugins/danmu-api/{manifest.json, danmu_api/, node_modules/, config/, package.json}
 #   build/plugins/node/node          ← 内嵌运行时（danmu 的 execFallback 找 ../node/node）
 #
-# 前置：research/upstream/danmu_api 已 `npm install --omit=dev`（纯 JS 依赖）。
+# 前置：research/upstream/danmu_api 已检出到 deploy/payloads/danmu.json 的 upstreamTag，
+# 并执行 `npm install --omit=dev`（纯 JS 依赖）。
+# 裁剪、补丁、manifest 版本由 server/danmu-payload-tool.mjs 统一处理。
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC="$ROOT/../research/upstream/danmu_api"
 OUT="$ROOT/build/plugins/danmu-api"
 NODE_OUT="$ROOT/build/plugins/node"
+TOOL="$ROOT/danmu-payload-tool.mjs"
 
 [ -f "$SRC/danmu_api/server.js" ] || { echo "缺少 $SRC/danmu_api/server.js" >&2; exit 1; }
 [ -d "$SRC/node_modules" ] || { echo "缺少 node_modules，请先在 $SRC 跑 npm install --omit=dev" >&2; exit 1; }
+[ -f "$TOOL" ] || { echo "缺少统一构建工具：$TOOL" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "找不到 node，无法构建 danmu 载荷" >&2; exit 1; }
 
 NATIVE=$(find "$SRC/node_modules" -name '*.node' 2>/dev/null | wc -l | tr -d ' ')
 [ "$NATIVE" = "0" ] && echo "  纯 JS 依赖" || echo "  警告：$NATIVE 个原生模块（跨机器可能不兼容）"
 
-rm -rf "$OUT"
-mkdir -p "$OUT"
-
-# 复制运行所需：排除点开头的仓库文件与部署/测试目录（与 ps1 的 exclude 一致）
-cp -R "$SRC/." "$OUT/"
-# 只删根级的点开头项（.git/.github/.devcontainer…）。
-# ★ 不能用 tar --exclude='.*'：那条模式会把 ./node_modules 一起排除（实测插件只剩 1MB）。
-find "$OUT" -maxdepth 1 -name '.*' -exec rm -rf {} + 2>/dev/null || true
-for d in node-functions netlify vercel.json netlify.toml wrangler.toml edgeone.json forward test tests; do
-    rm -rf "$OUT/$d"
-done
-
-# 裁掉从不引用的重型包（ps1 实测：116MB → 47MB）
-for d in '@electric-sql' 'drizzle-orm' '@esbuild'; do
-    [ -e "$OUT/node_modules/$d" ] && { rm -rf "$OUT/node_modules/$d"; echo "  裁剪 $d"; }
-done
-
-# DANMU_API_BIND 补丁：上游把 host 写死 '::' / '0.0.0.0'，会忽略绑定地址
-UTIL="$OUT/danmu_api/utils/server-listen-util.js"
-if [ -f "$UTIL" ]; then
-    python3 - "$UTIL" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-s = s.replace("host: '::'", "host: (process.env.DANMU_API_BIND || '::')")
-s = s.replace("host: '0.0.0.0'", "host: (process.env.DANMU_API_BIND || '0.0.0.0')")
-open(p, 'w', encoding='utf-8').write(s)
-PY
-    grep -q 'DANMU_API_BIND' "$UTIL" || { echo "DANMU_API_BIND 补丁未命中" >&2; exit 1; }
-    echo "  listen util patched"
-else
-    echo "  警告：未找到 server-listen-util.js，跳过补丁"
-fi
+node "$TOOL" build "$SRC" "$OUT"
 
 # 内嵌 node（优先用 PATH 上的 node；VM/CI 都已装）
 mkdir -p "$NODE_OUT"
@@ -63,7 +36,6 @@ fi
 chmod +x "$NODE_OUT/node"
 echo "  node: $(du -m "$NODE_OUT/node" | cut -f1)MB"
 
-cp "$ROOT/plugin-manifests/danmu-api.manifest.json" "$OUT/manifest.json"
-
+[ -f "$OUT/manifest.json" ] || { echo "manifest.json 未生成" >&2; exit 1; }
 SIZE=$(du -sm "$OUT" | cut -f1)
 echo "完成: $OUT (${SIZE}MB)"

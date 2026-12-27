@@ -7,7 +7,7 @@ Android WebView 壳 + 端上原生能力，同一份 Web 前端打包进 APK，�
 - `app/`：主应用。`MainActivity` 内嵌前端（拦截 `http://meow.local` 供给 `assets` 里的 web dist），`tv-nav.js` 负责遥控几何选焦；`GatewayService`/`GatewayServer` 是端内网关（复用 `server/host/src/shared` 源码，回环 9978）；含本机 jar/dex 执行层、`NativePlayerActivity` 原生播放兜底、`LiveWebActivity` 网页直播频道（虚拟鼠标）与局域网推送/更新。
 - `runtime-node/`：`com.meow.runtime.node` 运行时模块（nodejs-mobile；`NodeService` 跑弹幕、drpy/park/hgx/猫源以及红果/B 站引擎）。
 - `runtime-python/`：`com.meow.runtime.python` Python 运行时模块（Chaquopy，`.py` 源 pyrt）。
-- 载荷脚本：`check-payload.py` 校验 TV node/park zip 与 `deploy/payloads/` 契约（`server/drpy` 真源）一致；`build-drpy-payload.ps1` / `build-park-payload.ps1` 重打；`repack-node-payload.ps1` 调包。
+- 载荷脚本：`check-payload.py` 校验 TV node/park zip 与 `deploy/payloads/` 契约（`server/drpy` 真源）一致；`build-drpy-payload.ps1` / `build-park-payload.ps1` 重打。弹幕内置包 `assets/node-payload-danmu.zip` 由 `server/build-plugin-danmu.ps1 -SkipNode` 按 `deploy/payloads/danmu.json` 的 `upstreamTag` 构建后，用 `repack-node-payload.ps1 -FromDir server/build/plugins/danmu-api` 重打（含 manifest 版本与 ICU 补丁，勿直接改 zip）。
 
 ## 构建
 

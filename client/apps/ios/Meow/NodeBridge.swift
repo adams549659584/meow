@@ -244,6 +244,119 @@ enum NodeBridge {
         // 猫窝 iOS 壳生成的入口（勿手改）。nodejs-mobile 跑在 App 进程里，
         // node 一退 App 就退 —— 这里把所有 JS 侧退出拦住，并把 fetch 换成 node-fetch。
         const LOG = (m, e) => { try { console.error('[meow-guard] ' + m, (e && (e.stack || e.message)) || e || ''); } catch (_) {} };
+        /*
+         * ICU 兜底（issue #31）：nodejs-mobile 的 libnode 是无 ICU 构建，
+         * new TextDecoder('utf-8', { fatal: true }) 会抛 ERR_NO_ICU；上游 @dan-uni/dan-any
+         * 在模块顶层就创建它，弹幕服务会直接起不来。只在原生 TextDecoder 不可用/不支持
+         * fatal 时换成一个纯 JS UTF-8 实现；完整 ICU 的 Node 走原生分支。与 TV 的
+         * meow-entry.cjs 保持同一份实现（支持 fatal / ignoreBOM / stream）。
+         */
+        ;(function () {
+          var NativeDecoder = typeof globalThis.TextDecoder === 'function' ? globalThis.TextDecoder : null
+          if (NativeDecoder) {
+            try {
+              var probe = new NativeDecoder('utf-8', { fatal: true })
+              if (probe.decode(new Uint8Array([65])) === 'A') {
+                var fatalWorks = false
+                try { probe.decode(new Uint8Array([255])) } catch (_) { fatalWorks = true }
+                if (fatalWorks) return
+              }
+            } catch (_) {}
+          }
+          var REPLACEMENT = String.fromCharCode(0xfffd)
+          function toBytes(input) {
+            if (input == null) return new Uint8Array(0)
+            if (typeof input === 'string') return new Uint8Array(Buffer.from(input, 'utf8'))
+            if (input instanceof ArrayBuffer) return new Uint8Array(input)
+            if (typeof SharedArrayBuffer !== 'undefined' && input instanceof SharedArrayBuffer) return new Uint8Array(input)
+            if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+            throw new TypeError('TextDecoder.decode input must be a BufferSource')
+          }
+          function decodeChunk(bytes, fatal, stream) {
+            var out = ''
+            var seg = 0
+            var i = 0
+            var n = bytes.length
+            function take(s, e) {
+              if (e <= s) return ''
+              return Buffer.from(bytes.buffer, bytes.byteOffset + s, e - s).toString('utf8')
+            }
+            while (i < n) {
+              var b0 = bytes[i]
+              if (b0 < 0x80) { i++; continue }
+              var need = 0
+              if (b0 >= 0xc2 && b0 <= 0xdf) need = 2
+              else if (b0 >= 0xe0 && b0 <= 0xef) need = 3
+              else if (b0 >= 0xf0 && b0 <= 0xf4) need = 4
+              if (!need) {
+                if (fatal) throw new TypeError('The encoded data was not valid for encoding utf-8')
+                out += take(seg, i) + REPLACEMENT
+                i++; seg = i; continue
+              }
+              if (i + need > n) {
+                if (stream) {
+                  out += take(seg, i)
+                  return { text: out, pending: bytes.slice(i) }
+                }
+                if (fatal) throw new TypeError('The encoded data was not valid for encoding utf-8')
+                out += take(seg, i) + REPLACEMENT
+                i++; seg = i; continue
+              }
+              var ok = true
+              for (var k = 1; k < need; k++) {
+                if ((bytes[i + k] & 0xc0) !== 0x80) { ok = false; break }
+              }
+              if (ok && need === 3) {
+                if (b0 === 0xe0 && bytes[i + 1] < 0xa0) ok = false
+                else if (b0 === 0xed && bytes[i + 1] >= 0xa0) ok = false
+              } else if (ok && need === 4) {
+                if (b0 === 0xf0 && bytes[i + 1] < 0x90) ok = false
+                else if (b0 === 0xf4 && bytes[i + 1] >= 0x90) ok = false
+              }
+              if (!ok) {
+                if (fatal) throw new TypeError('The encoded data was not valid for encoding utf-8')
+                out += take(seg, i) + REPLACEMENT
+                i++; seg = i; continue
+              }
+              i += need
+            }
+            out += take(seg, n)
+            return { text: out, pending: new Uint8Array(0) }
+          }
+          function CompatTextDecoder(label, options) {
+            options = options || {}
+            var enc = String(label || 'utf-8').toLowerCase().replace(/_/g, '-').replace(/ /g, '-')
+            this.encoding = 'utf-8'
+            this.fatal = !!options.fatal
+            this.ignoreBOM = !!options.ignoreBOM
+            this._utf8 = enc === 'utf-8' || enc === 'utf8' || enc === 'unicode-1-1-utf-8'
+            this._pending = new Uint8Array(0)
+            this._bomChecked = false
+          }
+          CompatTextDecoder.prototype.decode = function (input, options) {
+            var stream = !!(options && options.stream)
+            var incoming = toBytes(input)
+            var bytes
+            if (this._pending.length) {
+              bytes = new Uint8Array(this._pending.length + incoming.length)
+              bytes.set(this._pending)
+              bytes.set(incoming, this._pending.length)
+            } else {
+              bytes = incoming
+            }
+            var r = decodeChunk(bytes, this.fatal, stream)
+            this._pending = r.pending
+            var text = r.text
+            if (!this._bomChecked && text.length) {
+              if (!this.ignoreBOM && text.charCodeAt(0) === 0xfeff) text = text.slice(1)
+              this._bomChecked = true
+            }
+            return text
+          }
+          globalThis.TextDecoder = CompatTextDecoder
+          globalThis.__meowTextDecoderShim = true
+          LOG('TextDecoder ICU fallback enabled')
+        })();
         process.on('unhandledRejection', (e) => LOG('unhandledRejection', e));
         process.on('uncaughtException', (e) => LOG('uncaughtException', e));
         process.exit = (code) => { LOG('blocked process.exit(' + code + ')'); };

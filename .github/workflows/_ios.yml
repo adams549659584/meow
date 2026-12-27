@@ -59,6 +59,7 @@ jobs:
     # release.yml 以 workflow_call 调本文件时不会走那一步（见步骤里的 event_name 判断）。
     permissions:
       contents: write
+      actions: read
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -203,6 +204,13 @@ jobs:
       - name: Prepare Node runtime
         if: steps.nodepayload.outputs.cache-hit != 'true'
         run: bash client/apps/ios/scripts/prepare-node-runtime.sh
+
+      - name: 下载本次 danmu 载荷（来自 plugins job）
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: danmu-payload
+          path: client/apps/ios/build/danmu-artifact
 
       - name: Prepare payloads (danmu + drpy)
         run: |

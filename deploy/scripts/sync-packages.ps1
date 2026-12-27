@@ -519,7 +519,7 @@ if ($scope -contains 'meow-tv') {
 
 if ($scope -contains 'plugins') {
     # 插件 zip：apiserver-<ver>.zip / drpy-0.1.0.zip / ...
-    # 它们的版本号各自独立（drpy 0.1.0、danmu 1.0.0），不能套用应用版本，
+    # 它们的版本号各自独立（drpy 0.1.0、danmu 跟随上游正式 tag 如 1.22.5），不能套用应用版本，
     # 所以从 zip 资产里按名字前缀匹配，版本从现有条目沿用（首次则从 manifest 读）。
     #
     # 运行时依赖（2026-11-28）：从 deploy/units.json 的 `requiresPlugins` 读。

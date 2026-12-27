@@ -187,9 +187,12 @@ import {
   hasTvModule,
   isTvShell,
   moduleLatest,
+  payloadBundled,
   payloadCurrent,
   payloadInstalled,
   payloadLatest,
+  payloadPrevious,
+  payloadSource,
   pythonLatest,
   refreshEnginesState,
   refreshPayloadState,
@@ -6144,10 +6147,10 @@ async function modInstall() {
 
 // ---------------------------------------------------------------- 弹幕载荷（TV）
 //
-// 载荷 = danmu_api 的 JS 代码（~10MB），与 PC 的 danmu-api 插件是同一份 zip
+// 载荷 = danmu_api 的 JS 代码（~14MB 压缩），与 PC 的 danmu-api 插件是同一份 zip
 // （清单里 id=danmu-payload、platform=["android"]）。和运行时模块分开装的理由：
-// 模块是通用 node 运行时（~50MB，按 ABI），换弹幕逻辑不该重装它；壳的 APK
-// 下一版也会把这 10MB 从 assets 里删掉（NodeService 保留 assets 兜底一版）。
+// 模块是通用 node 运行时（~50MB，按 ABI），换弹幕逻辑不该重装它；APK 内置一份带
+// manifest 版本的兜底载荷，下载新版本后覆盖，失败/想回内置时可回滚或恢复。
 const payBusy = ref(false)
 const payMsg = ref('')
 
@@ -6285,6 +6288,52 @@ async function payloadInstall() {
     payBusy.value = false
     refreshPayload()
     void checkPayload(true)
+  }
+}
+
+async function payloadRollback() {
+  const b = bridge()
+  if (!b || payBusy.value) return
+  payBusy.value = true
+  try {
+    const res = JSON.parse(String(b.payloadRollback('danmu-payload') || '{}')) as Record<
+      string,
+      unknown
+    >
+    if (res.ok === false) throw new Error(String(res.error || '回滚失败'))
+    payMsg.value = '已回滚到 v' + String(res.version || '')
+    logEvent('warn', 'installer', `弹幕组件载荷已回滚到 v${String(res.version || '')}`)
+  } catch (e) {
+    payMsg.value = '回滚失败：' + String(e)
+    logEvent('error', 'installer', `弹幕组件载荷回滚失败：${String(e)}`)
+  } finally {
+    payBusy.value = false
+    refreshPayload()
+  }
+}
+
+async function payloadResetToBundled() {
+  const b = bridge()
+  if (!b || payBusy.value) return
+  if (typeof b.payloadReset !== 'function') {
+    payMsg.value = '当前版本不支持恢复内置弹幕组件'
+    return
+  }
+  payBusy.value = true
+  try {
+    const res = JSON.parse(String(b.payloadReset('danmu-payload') || '{}')) as Record<
+      string,
+      unknown
+    >
+    if (res.ok === false) throw new Error(String(res.error || '恢复内置失败'))
+    payMsg.value = '已切回内置 v' + String(res.version || payloadBundled.value || '')
+    logEvent('warn', 'installer', `弹幕组件载荷已恢复内置 v${String(res.version || '')}`)
+  } catch (e) {
+    payMsg.value = '恢复内置失败：' + String(e)
+    logEvent('error', 'installer', `弹幕组件载荷恢复内置失败：${String(e)}`)
+  } finally {
+    payBusy.value = false
+    refreshPayload()
   }
 }
 
@@ -9742,7 +9791,11 @@ onBeforeUnmount(() => {
           <span class="text-xs font-medium text-ink-2">弹幕组件</span>
           <span class="text-[11px] text-ink-3">
             <template v-if="!modState.installed">需先安装 Node 运行时</template>
-            <template v-else-if="payloadInstalled">v{{ payloadCurrent }}</template>
+            <template v-else-if="payloadInstalled">
+              v{{ payloadCurrent }}
+              <span v-if="payloadSource === 'payload'">（已下载）</span>
+              <span v-else-if="payloadSource === 'apk'">（随包内置）</span>
+            </template>
             <template v-else>未安装</template>
           </span>
           <span v-if="payloadInstalled && payloadLatest" class="text-[11px] text-accent">
@@ -9750,7 +9803,9 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-          danmu_api 的业务载荷，约 10MB；与运行时模块分开更新，换载荷不用重装模块。
+          danmu_api 的业务载荷，约 14MB；随包内置{{
+            payloadBundled ? ` v${payloadBundled}` : '兜底'
+          }}，可自行选择是否下载最新在线版，换载荷不用重装模块或 APK。
         </p>
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <button
@@ -9759,6 +9814,22 @@ onBeforeUnmount(() => {
             @click="payloadInstall()"
           >
             {{ payloadLatest ? '更新' : payloadInstalled ? '检查更新' : '下载并安装' }}
+          </button>
+          <button
+            v-if="payloadPrevious"
+            class="rounded-md bg-card px-3 py-1.5 text-xs hover:bg-card-hover disabled:opacity-40"
+            :disabled="!modState.installed || payBusy"
+            @click="payloadRollback()"
+          >
+            {{ payloadPrevious === payloadBundled ? `使用内置 v${payloadBundled}` : `回滚 v${payloadPrevious}` }}
+          </button>
+          <button
+            v-if="payloadSource === 'payload' && payloadBundled && payloadPrevious !== payloadBundled"
+            class="rounded-md bg-card px-3 py-1.5 text-xs hover:bg-card-hover disabled:opacity-40"
+            :disabled="!modState.installed || payBusy"
+            @click="payloadResetToBundled()"
+          >
+            恢复内置 v{{ payloadBundled }}
           </button>
           <span v-if="payMsg" class="text-[11px] text-accent">{{ payMsg }}</span>
           <span v-else-if="!modState.installed" class="text-[11px] text-ink-3">

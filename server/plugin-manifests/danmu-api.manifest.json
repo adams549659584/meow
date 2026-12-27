@@ -4,7 +4,7 @@
   "capability": "danmaku",
   "required": false,
   "fatal": false,
-  "version": "1.0.0",
+  "version": "1.22.5",
   "exec": "node",
   "execFallback": ["../node/node.exe", "../node/node", "node.exe"],
   "args": ["danmu_api/server.js"],

@@ -245,8 +245,8 @@ fi
 # 随包插件载荷。node 运行时**不在包里**：由应用中心依赖 nodejs_v22 提供
 # （manifest 的 install_dep_apps）。
 #
-# 载荷源 = TV 模块已经在用的那份裁剪版（下面这个 zip 入库、4,332 个文件、
-# 不含 node 二进制），PC 插件用的是同一套裁剪规则产出的同一份内容。
+# 载荷源 = TV 模块已经在用的那份裁剪版（下面这个 zip 入库、不含 node 二进制），
+# 与在线插件/iOS 共用 server/danmu-payload-tool.mjs 的同一套裁剪与补丁。
 # ★ 不要改成 research/upstream/danmu_api：那是全量上游（9,299 文件 / 104MB），
 #   且被 gitignore —— CI 里拿不到，本地也会把测试与开发文件打进去。
 PAYLOAD_ZIP="$SRC/client/apps/tv/app/src/main/assets/node-payload-danmu.zip"
