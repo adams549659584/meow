@@ -185,6 +185,8 @@ import {
   enginesPrevious,
   enginesSupported,
   hasTvModule,
+  hydrateModuleState,
+  hydratePythonState,
   isTvShell,
   moduleLatest,
   payloadBundled,
@@ -5718,6 +5720,8 @@ function refreshPyModule() {
   } catch {
     /* 桥坏了就当没有 */
   }
+  // 同步更新中心里的当前版本；若已追平上次查到的 latest，会立即清掉红点/“发现新版本”
+  hydratePythonState()
 }
 if (tvMode && tvModule) refreshPyModule()
 
@@ -5888,6 +5892,8 @@ function refreshModule() {
   } catch {
     /* 桥坏了就当没有 */
   }
+  // 系统安装器返回后 onResume 会调用这里；同步 store 当前版本并清掉已追平的更新标记
+  hydrateModuleState()
 }
 if (tvMode && tvModule) refreshModule()
 

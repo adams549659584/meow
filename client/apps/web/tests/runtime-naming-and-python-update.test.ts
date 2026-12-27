@@ -177,6 +177,30 @@ describe('checkPython 行为（假桥）', () => {
     expect(m.pythonLatest.value?.version).toBe('0.5.6')
     expect(m.pythonLatest.value?.abi).toBe('x86_64')
   })
+
+  it('模块更新安装完回到页面，重读状态时立即清掉已追平的最新版标记（红点消失）', async () => {
+    ;(window as unknown as { meowTv: Record<string, unknown> }).meowTv = {
+      moduleCheck: () => '{}',
+      moduleState: () =>
+        JSON.stringify({ installed: true, version: '18.20.4.602', enabled: true, running: true }),
+      pyModuleState: () =>
+        JSON.stringify({ installed: true, version: '0.6.11', running: true, port: 19351 }),
+    }
+    const m = await import('../src/stores/updateCenter')
+    m.moduleLatest.value = { version: '18.20.4.602', size: 1, abi: 'x86_64', sha256: 'a', url: 'u' }
+    m.pythonLatest.value = { version: '0.6.11', size: 1, abi: 'x86_64', sha256: 'b', url: 'u' }
+    m.hydrateModuleState()
+    m.hydratePythonState()
+    expect(m.moduleCurrent.value).toBe('18.20.4.602')
+    expect(m.pythonCurrent.value).toBe('0.6.11')
+    expect(m.moduleLatest.value, '装完还留着旧“可更新”会让运行时红点不灭').toBeNull()
+    expect(m.pythonLatest.value, 'Python 装完也应立即清掉旧“可更新”').toBeNull()
+  })
+
+  it('设置页从安装器返回刷新本地状态时同步调用更新中心 hydrate', () => {
+    expect(settings).toContain('hydrateModuleState()')
+    expect(settings).toContain('hydratePythonState()')
+  })
 })
 
 /**

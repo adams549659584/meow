@@ -424,6 +424,11 @@ export function hydrateModuleState(): void {
     moduleChecked.value = true
     moduleInstalled.value = !!state.installed
     moduleCurrent.value = String(state.version || '')
+    // 更新安装完成回到页面时，本地版本已经追平/超过上次查到的 latest：
+    // 立即清掉旧「可更新」结论，否则导航红点/“发现新版本”要等再点一次检查才灭。
+    if (moduleLatest.value && !isNewer(moduleLatest.value.version, moduleCurrent.value)) {
+      moduleLatest.value = null
+    }
     // 已卸载：清掉水合出来的「可更新」，否则会显示"未安装 + 有新版本"
     if (!state.installed) {
       moduleLatest.value = null
@@ -451,6 +456,10 @@ export function hydratePythonState(): void {
     pythonChecked.value = true
     pythonInstalled.value = !!state.installed
     pythonCurrent.value = String(state.version || '')
+    // 同 node：Python 模块更新完成后回到页面，版本已追平则立即清掉旧可更新标记。
+    if (pythonLatest.value && !isNewer(pythonLatest.value.version, pythonCurrent.value)) {
+      pythonLatest.value = null
+    }
     // 已卸载：清掉水合出来的「可更新」（理由同 node 模块）
     if (!state.installed) {
       pythonLatest.value = null
