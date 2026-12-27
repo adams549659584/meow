@@ -68,6 +68,8 @@ on:
 
 permissions:
   contents: write
+  # iOS reusable workflow 要下载本次 plugins 上传的 danmu-payload artifact
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
