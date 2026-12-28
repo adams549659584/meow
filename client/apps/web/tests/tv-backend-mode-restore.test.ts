@@ -88,6 +88,14 @@ describe('TV 后端形态持久化', () => {
     // 第二个参数是配置地址，不能传空串把手填的配置源清掉
     expect(body).toContain('prev.config')
   })
+
+  it('TV 连接区提示可直接用下方本机网关地址作为后端', () => {
+    const settings = readFileSync(
+      join(__dirname, '..', 'src', 'views', 'SettingsView.vue'),
+      'utf8',
+    )
+    expect(settings).toContain('没有局域网后端时，可把下方「本机执行」的本机网关地址填到上面并保存重连')
+  })
 })
 
 describe('本机网关的设备级闸门（防"一进就闪退"）', () => {
