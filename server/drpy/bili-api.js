@@ -2263,6 +2263,15 @@ const pbpCache = new Map()
       const chosenQn = eligible.length ? eligible[0] : (vids[0] || preferQn)
       const chosen = qualities[vids.indexOf(chosenQn)]
       const chosenUrl = chosen ? chosen.url : mpdPath(p.kind, ep, chosenQn)
+      /*
+       * 源方向（2026-12-28）：playurl 的 dash.video[] 本来就带 width/height，
+       * 之前只用于拼 MPD、没透传。移动端播放页据此判断竖屏源，避免竖屏
+       * 投稿被默认自动横屏；没有尺寸时调用方按默认横屏兜底。
+       */
+      const sized = (entry.dash.video || []).filter((v) =>
+        v && (v.baseUrl || v.base_url) && Number(v.width) > 0 && Number(v.height) > 0)
+      const dim = sized.find((v) => Number(v.id) === chosenQn) || sized[0] || null
+      const dimFields = dim ? { width: Number(dim.width), height: Number(dim.height) } : {}
       return Object.assign({
         parse: 0,
         url: chosenUrl,
@@ -2271,6 +2280,7 @@ const pbpCache = new Map()
         codec: String(cfg.codec || 'auto'),
         qualities,
         danmaku: danmakuPath(ep),
+        ...dimFields,
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
       }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField)
     }

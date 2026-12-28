@@ -378,6 +378,8 @@ test('字幕：B 站 JSON 转 WebVTT，play 返回 /api/bili/subtitle 字幕轨'
   ])
   assert.deepEqual(pl.energy, { stepSec: 2, values: [0, 100, 50] })
   assert.equal(pl.codec, 'auto')
+  assert.equal(pl.width, 1920)
+  assert.equal(pl.height, 1080)
   assert.deepEqual(pl.qualities[0].codecs, ['avc'])
   const vtt = client.subtitleVtt(new URLSearchParams({ url: 'https://aisubtitle.hdslb.com/bfs/subtitle/x.json' }))
   assert.ok(vtt.startsWith('WEBVTT'))

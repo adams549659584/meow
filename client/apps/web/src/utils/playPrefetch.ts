@@ -26,6 +26,9 @@ export interface PlayPrefetchEntry {
   parse?: number
   /** spider 自带的精确弹幕地址（切集时要一起带过去，否则退回标题搜索） */
   danmaku?: string
+  /** 源流宽高（B 站播放接口透传，用于切集后判断竖屏源） */
+  width?: number
+  height?: number
   /** 预取时刻，用于 TTL 判定 */
   at: number
 }

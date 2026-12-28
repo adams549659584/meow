@@ -42,6 +42,7 @@ import { skipWindowFrom, startAtFrom, subTracksFrom, subtitleFormat } from '@/ap
 import { isHi10p, nativeCanDecodeProbe, resolvePlaybackRoute, webCanDecodeVideo, webviewAudioCodecs } from '@/utils/playRoute'
 import type { MediaProbe } from '@/utils/playRoute'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
+import { resolvePlayOrientation, type VideoOrientation } from '@/utils/videoOrientation'
 import {
   biliSaveConfig,
   coinBiliVideo,
@@ -1512,7 +1513,7 @@ async function load() {
       ? `本集地址：命中预取（${epName.value || '当前集'}）`
       : `本集地址：未命中，现取（${epName.value || '当前集'}）`
     const r = hit
-      ? ({ url: hit.url, header: hit.header, parse: hit.parse ?? 0, danmaku: hit.danmaku } as PlayResult)
+      ? ({ url: hit.url, header: hit.header, parse: hit.parse ?? 0, danmaku: hit.danmaku, width: hit.width, height: hit.height } as PlayResult)
       : await fetchPlay(site, flag.value, rawId.value)
     // 快速切集/换线：上一轮请求晚到不能覆盖当前这一集
     if (myEpoch !== playEpoch) return
@@ -1727,6 +1728,32 @@ const isBiliPlay = computed(() => {
   const api = String(s?.api || '')
   return api.startsWith('bili:') || api === 'builtin:bili'
 })
+/** 内置红果：其每集方向来自详情 vertical，随 /hongguo/stream 地址透传 */
+const isHongguoPlay = computed(() => {
+  if (site === '红果') return true
+  const s = store.sites.find((x) => x.key === site)
+  return String(s?.api || '') === 'builtin:hongguo'
+})
+/**
+ * 当前集源信息给出的视频方向：
+ *   - B 站：播放接口的 width/height（dash.video 原值）
+ *   - 红果：详情每集 vertical → /hongguo/stream?vertical=1/0
+ * 未知/缺失返回 null，VideoPlayer 按原来的默认横屏兜底。
+ */
+const videoOrientationHint = computed<VideoOrientation | null>(() =>
+  resolvePlayOrientation({
+    isBili: isBiliPlay.value,
+    isHongguo: isHongguoPlay.value,
+    width: play.value?.width,
+    height: play.value?.height,
+    urls: [
+      play.value?.url,
+      playlist.value[currentIndex.value]?.url,
+      rawId.value,
+    ],
+    base: window.location.href,
+  }),
+)
 /** 当前这一集是否带 B 站官方片头片尾标记 */
 const hasBiliOfficialSkip = computed(
   () =>
@@ -2252,12 +2279,16 @@ function playBiliRelated(v: VodItem): void {
       list: JSON.stringify([{ name: 'P1', url: id }]),
     },
   }).href
-  // hash 路由只改 # 不会重载文档，PlayView 的 title/rawId 是初始化常量；
-  // 加一个真实查询参数强制整页重载，避免相关推荐跳转后标题/状态残留上一集。
+  // hash 路由只改 # 不会重载文档，PlayView 的标题/影片信息是初始化时读的，
+  // 加一个真实查询参数强制整页重载，避免相关推荐跳转后标题/状态残留上一部。
   const url = href.startsWith('#')
     ? `${window.location.pathname}?bili_related=${Date.now()}${href}`
     : href
-  window.location.href = url
+  // 相关推荐/自动连播是同一个播放页切换到下一个视频，不是新开一层历史。
+  // 用 replace 整页重载：既保持播放页状态新鲜，也避免连播多个视频后
+  // 左上角返回逐个退回上一个视频。
+  ;(window as unknown as { __meowBiliRelatedNav?: boolean }).__meowBiliRelatedNav = true
+  window.location.replace(url)
 }
 function openBiliDmSettings(): void {
   biliMenuOpen.value = false
@@ -6427,6 +6458,8 @@ async function prefetchNextPlay() {
       header: r.header,
       parse: r.parse,
       danmaku: typeof r.danmaku === 'string' ? r.danmaku : undefined,
+      width: r.width,
+      height: r.height,
     })
     prefetchedPlayAttempts.delete(key)
     notePrefetch(`ok:${Array.isArray(r.url) ? 'arr' : 'str'}`)
@@ -7351,6 +7384,7 @@ onBeforeUnmount(() => {
       ref="player"
       :src="iosNativeLayer ? '' : src"
       :play-format="String(play?.format || '')"
+      :orientation-hint="videoOrientationHint || ''"
       :total-duration="libraryTotalDuration"
       :ahead-seconds="libraryAhead"
       :ahead-start-seconds="libraryStart"

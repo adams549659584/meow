@@ -227,6 +227,9 @@ function streamUrl(req, vid, meta) {
   const m = meta || {}
   if (m.sid) params.set('sid', String(m.sid))
   if (m.durationMs) params.set('duration', String(m.durationMs))
+  // 每集方向随播放地址透传：前端据此判断竖屏源保持竖屏（不额外请求上游）
+  if (m.vertical === true) params.set('vertical', '1')
+  else if (m.vertical === false) params.set('vertical', '0')
   return `http://${reqHost(req)}/hongguo/stream?${params.toString()}`
 }
 
@@ -384,7 +387,11 @@ async function detailOne(req, sid) {
     n++
     const idx = Number(e.index) || n
     const name = e.title ? `第${idx}集 ${String(e.title).trim()}`.trim() : `第${idx}集`
-    parts.push(`${name}$${streamUrl(req, vid, { sid, durationMs: episodeDurationMs(e) })}`)
+    parts.push(`${name}$${streamUrl(req, vid, {
+      sid,
+      durationMs: episodeDurationMs(e),
+      vertical: typeof e.vertical === 'boolean' ? e.vertical : null,
+    })}`)
   }
   if (parts.length === 0) return null
   const out = {
