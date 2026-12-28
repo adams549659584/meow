@@ -378,6 +378,19 @@ fn desktop_hide_to_tray(app: tauri::AppHandle) -> Result<(), String> {
     w.hide().map_err(|e| format!("隐藏主窗口失败: {e}"))
 }
 
+/// 老板键专用：只隐藏窗口，不 eval `__meowPauseMedia`。
+///
+/// 老板键在 JS 里已经同步暂停并静音了所有 video；而隐藏期间 WebView2 可能把
+/// `w.eval` 延后到窗口重新显示后才执行，导致老板键恢复播放后又被暂停钩子停掉。
+#[tauri::command]
+fn desktop_boss_hide(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let w = app
+        .get_webview_window("main")
+        .ok_or_else(|| "找不到主窗口".to_string())?;
+    w.hide().map_err(|e| format!("隐藏主窗口失败: {e}"))
+}
+
 /// 首次关闭提示里的「退出应用」按钮，以及后续「真正退出」的统一入口。
 ///
 /// 必须走 `app.exit(0)` 而不是 `std::process::exit`：前者会触发
@@ -1771,6 +1784,7 @@ pub fn run() {
             desktop_debug_port,
             desktop_set_debug_port,
             desktop_hide_to_tray,
+            desktop_boss_hide,
             desktop_show_window,
             desktop_set_mini_mode,
             desktop_open_external_player,

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { nextSeasonOf, sortedSeasons, hasMultipleSeasons, currentSeasonNo } from '@/utils/seriesQueue'
 import { episodeStop, setEpisodeStop, onEpisodeCompleted, clearEpisodeStop } from '@/stores/stopPolicy'
 import { incognito, setIncognito, canRecord, isIncognito } from '@/stores/recordPolicy'
@@ -159,5 +161,17 @@ describe('老板键组合校验与显示', () => {
     expect(parseBossShortcut('Alt+F25')).toBeTypeOf('string')
     expect(parseBossShortcut('Ctrl+W')).toContain('冲突')
     expect(parseBossShortcut('Alt+F4')).toContain('冲突')
+  })
+
+  it('桌面隐藏走不触发暂停钩子的专用命令，避免恢复播放后被延后的暂停钩子打断', () => {
+    const src = readFileSync(join(__dirname, '..', 'src', 'stores', 'bossKey.ts'), 'utf8')
+    expect(src).toContain("tauriInvoke('desktop_boss_hide')")
+    expect(src).toContain("tauriInvoke('desktop_hide_to_tray')")
+    const native = readFileSync(
+      join(__dirname, '..', '..', 'desktop', 'src-tauri', 'src', 'lib.rs'),
+      'utf8',
+    )
+    expect(native).toContain('fn desktop_boss_hide')
+    expect(native).toContain('desktop_boss_hide,')
   })
 })

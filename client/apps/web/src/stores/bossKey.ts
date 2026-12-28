@@ -178,7 +178,10 @@ export function toggleBossKey() {
     }
     bossActive.value = true
     if (isDesktop()) {
-      void tauriInvoke('desktop_hide_to_tray').catch(() => {})
+      // 老板键已自行暂停/静音，隐藏时不能再走 __meowPauseMedia 钩子：
+      // WebView2 隐藏期间该 eval 可能延后到恢复显示后才执行，把刚刚恢复的播放又暂停掉。
+      // 新壳用纯隐藏命令；旧壳没有该命令时退回原入口。
+      void tauriInvoke('desktop_boss_hide').catch(() => tauriInvoke('desktop_hide_to_tray').catch(() => {}))
     } else {
       document.body.style.visibility = 'hidden'
     }
