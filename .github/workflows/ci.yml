@@ -95,7 +95,7 @@ jobs:
         working-directory: server/host
         run: |
           mkdir -p .tmp/selftest-classes
-          javac -encoding UTF-8 -cp classes -d .tmp/selftest-classes test-fixtures/PosterImageGuardSelfTest.java
+          javac -encoding UTF-8 -cp "classes:libs/*" -d .tmp/selftest-classes test-fixtures/PosterImageGuardSelfTest.java
           java -Dfile.encoding=UTF-8 -cp "classes:.tmp/selftest-classes:libs/*" core.PosterImageGuardSelfTest
 
   # dex2jar 被裁到 13 个 jar（见 deploy/scripts/fetch-dex2jar.sh 的注释）。裁剪判据是
