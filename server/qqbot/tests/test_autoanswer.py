@@ -331,16 +331,94 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(engine.calls[-1]["images"], ["data:image/png;base64,BBB"])
 
-    async def test_cancel_when_someone_replies(self):
+    async def test_unrelated_long_message_does_not_cancel(self):
         auto = self.make()
         auto.settings.set("auto_delay", 0.2, "g1")
         auto.consider("g1", msg("m1", "导入源包失败怎么办"))
         auto.observe("g1", msg("m2", "我也遇到过这个问题，重启一下就好了", user="u2"))
         await asyncio.sleep(0.3)
+        self.assertEqual(len(self.sent), 1)
+        actions = [item["action"] for item in self.decisions.recent(10)]
+        self.assertNotIn("cancelled", actions)
+
+    async def test_mention_reply_cancels(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.observe(
+            "g1",
+            msg(
+                "m2",
+                "可以，先看最新版",
+                user="u2",
+                mentions=[{"member_openid": "u1", "is_you": False}],
+            ),
+        )
+        await asyncio.sleep(0.3)
         self.assertEqual(self.sent, [])
-        items = self.decisions.recent(10)
-        cancelled = [item for item in items if item["action"] == "cancelled"]
+        cancelled = [item for item in self.decisions.recent(10) if item["action"] == "cancelled"]
         self.assertEqual(cancelled[0]["reason"], "someone_replied")
+
+    async def test_quote_reference_cancels(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.observe(
+            "g1",
+            msg("m2", "可以，先看最新版", user="u2", reference={"message_id": "m1"}),
+        )
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.sent, [])
+        cancelled = [item for item in self.decisions.recent(10) if item["action"] == "cancelled"]
+        self.assertEqual(cancelled[0]["reason"], "someone_replied")
+
+    async def test_face_emoji_reply_does_not_cancel(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        face = '<faceType=1,faceId="76",ext="eyJ0ZXh0Ijoi6LWeIn0=">'
+        auto.observe(
+            "g1",
+            msg(
+                "m2",
+                face,
+                user="u2",
+                mentions=[{"member_openid": "u1", "is_you": False}],
+                reference={"message_id": "m1"},
+            ),
+        )
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.sent), 1)
+        actions = [item["action"] for item in self.decisions.recent(10)]
+        self.assertNotIn("cancelled", actions)
+
+    async def test_admin_face_emoji_does_not_cancel(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "转码失败怎么办"))
+        auto.observe("g1", msg("m2", '<faceType=1,faceId="76">', user="admin1"))
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_admin_text_cancels(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.observe("g1", msg("m2", "这个我知道，我来看看", user="admin1"))
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.sent, [])
+        cancelled = [item for item in self.decisions.recent(10) if item["action"] == "cancelled"]
+        self.assertEqual(cancelled[0]["reason"], "admin_replied")
+
+    async def test_asker_solved_cancels(self):
+        auto = self.make()
+        auto.settings.set("auto_delay", 0.2, "g1")
+        auto.consider("g1", msg("m1", "导入源包失败怎么办"))
+        auto.observe("g1", msg("m2", "好了", user="u1"))
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.sent, [])
+        cancelled = [item for item in self.decisions.recent(10) if item["action"] == "cancelled"]
+        self.assertEqual(cancelled[0]["reason"], "solved")
 
     async def test_admin_mentioned_takeover(self):
         auto = self.make()

@@ -1088,7 +1088,6 @@ class Toolbox:
                 f"下载页：{facts.downloads}",
                 f"更新日志：{facts.changelog}",
                 f"常见问题：{facts.faq}",
-                f"聚合源：{facts.source_hub}",
             ]
         else:
             site = getattr(self.config, "site_base", "https://upchr.github.io/meow/").rstrip("/")
