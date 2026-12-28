@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { proxyImage } from '@/api'
 import { isTvShell } from '@/compat/shell'
 import { forcePosterFill, isValidPosterTarget, posterFillOf, requestPosterFill } from '@/utils/posterBackfill'
@@ -16,8 +16,9 @@ import { forcePosterFill, isValidPosterTarget, posterFillOf, requestPosterFill }
  *  - 传了 site + vodId 时，空封面自动按 detail 回源补图，并在空态提供刷新；
  *    回源并发/间隔/去重在 utils/posterBackfill.ts 统一收口；
  *  - 空封面刷新期间显示「刷新中…」并防重复点击；
- *  - TV 重试/刷新成功后显式把焦点还回外层卡片主按钮（`[data-poster-card-action]`），
- *    不再依赖 tv-nav 的最近焦点兜底。
+ *  - TV 胶囊只是视觉/指针入口，不占遥控焦点：一旦让它 tabindex=0，按 ↓ 会
+ *    落在同一张卡片的胶囊上而不是下一行海报（2026-12-28 实测回归）。遥控操作
+ *    统一走卡片菜单键（见 stores/tvMenu.ts 的海报重试/刷新动作）。
  */
 const props = withDefaults(
   defineProps<{
@@ -67,8 +68,6 @@ let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let observer: IntersectionObserver | undefined
 /** 懒加载图没进视口前不计时、也不自动回源，避免长列表未滚动到的卡片被误判超时/打 detail */
 let inViewport = typeof IntersectionObserver === 'undefined'
-/** 本次重试/刷新是否由遥控器胶囊触发；成功加载后把焦点还给卡片主按钮 */
-let restoreCardFocus = false
 
 function resolve(s: string): string {
   if (!s) return ''
@@ -117,7 +116,6 @@ function armLoadTimer() {
     loaded.value = false
     retrying.value = false
     if (refreshing.value) finishRefresh()
-    restoreCardFocus = false
     failed.value = true
     emit('state', true)
     url.value = ''
@@ -127,31 +125,6 @@ function armLoadTimer() {
 function maybeScheduleAutoFill() {
   if (!hasBackfillTarget.value) return
   void requestPosterFill(targetSite.value, targetId.value)
-}
-
-function restoreFocusToCard() {
-  if (!tvShell) return
-  const card = rootEl.value?.closest<HTMLElement>('[data-poster-card]')
-  const action = card?.querySelector<HTMLElement>('[data-poster-card-action]')
-  if (!action) return
-  const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
-  if (typeof w.__meowTvFocus === 'function') {
-    w.__meowTvFocus(action, true)
-    return
-  }
-  document.querySelectorAll('.meow-tv-focus').forEach((el) => el.classList.remove('meow-tv-focus'))
-  action.classList.add('meow-tv-focus')
-  try {
-    action.focus({ preventScroll: true })
-  } catch {
-    /* 老内核忽略 */
-  }
-}
-
-function takeCardFocusRestore() {
-  if (!restoreCardFocus) return false
-  restoreCardFocus = false
-  return true
 }
 
 function clearRefreshTimer() {
@@ -164,13 +137,6 @@ function clearRefreshTimer() {
 function finishRefresh() {
   clearRefreshTimer()
   refreshing.value = false
-  if (!restoreCardFocus) return
-  // 父组件回源写完状态到 PosterImage 收到新 src 可能隔一次渲染：nextTick 后再判断。
-  // 新图已到就保留 restoreCardFocus，等 onLoad 成功再把焦点还给卡片主按钮；
-  // 仍为空（detail 没图/失败）才放弃，焦点留在仍存在的胶囊上。
-  void nextTick(() => {
-    if (!sourceUrl.value) restoreCardFocus = false
-  })
 }
 
 // 列表复用组件时 src/回填结果会变，状态必须跟着重置，否则新图会被上一次的 failed 挡住
@@ -199,9 +165,7 @@ function onLoad() {
   retrying.value = false
   clearLoadTimer()
   if (refreshing.value) finishRefresh()
-  const shouldRestore = takeCardFocusRestore()
   emit('state', false)
-  if (shouldRestore) void nextTick(restoreFocusToCard)
 }
 
 function onError() {
@@ -218,7 +182,6 @@ function onError() {
   if (refreshing.value) finishRefresh()
   failed.value = true
   retrying.value = false
-  restoreCardFocus = false
   emit('state', true)
   // 清掉 src：img 元素在 v-if 收掉之前可能还会重绘一帧，
   // 留着旧地址会闪一下浏览器的裂图图标。
@@ -239,7 +202,6 @@ function retry(e: Event) {
   autoRetried = true
   failed.value = false
   loaded.value = false
-  if (tvShell) restoreCardFocus = true
   emit('state', false)
   url.value = bustCache(resolve(sourceUrl.value))
   armLoadTimer()
@@ -251,12 +213,10 @@ function requestRefresh(e: Event) {
   e.preventDefault()
   if (refreshing.value) return
   refreshing.value = true
-  if (tvShell) restoreCardFocus = true
   clearRefreshTimer()
   refreshTimer = setTimeout(() => {
     refreshTimer = undefined
     refreshing.value = false
-    restoreCardFocus = false
   }, REFRESH_TIMEOUT_MS)
   if (hasBackfillTarget.value) {
     void forcePosterFill(targetSite.value, targetId.value).then(
@@ -376,15 +336,18 @@ onBeforeUnmount(() => {
 
     <!--
       TV 遥控器没有鼠标；失败/空海报占位层是 div，tv-nav 的 FOCUSABLE 收不到它。
-      给一个真正的可聚焦入口，方向键移下来按 OK 即可重试/刷新，且 stop 防止冒泡
-      到外层海报卡片的“打开详情”。手机/PC 仍直接点海报上的“点击重试 / 点击刷新”。
+      这里的胶囊只做视觉/指针快捷入口，**不能给 tabindex**：
+        - 卡片主按钮覆盖整张海报，胶囊在它的矩形内部；若胶囊也进 tv-nav，按 ↓
+          会先落到同一张卡的胶囊（主轴间隙 0）而不是下一行海报（2026-12-28 实测）；
+        - 遥控操作统一走卡片菜单键 →「重试海报 / 刷新海报」动作（stores/tvMenu.ts），
+          卡片本身仍然只有一个可聚焦主按钮。
       ★ pointer-events-auto：卡片外层内容容器可能是 pointer-events-none（由覆盖按钮接点击），
-        胶囊必须自己重新打开 pointer-events，否则遥控/点击都收不到。
+        胶囊必须自己重新打开 pointer-events，否则鼠标/触控点击收不到。
     -->
     <span
       v-if="tvShell && (failed || retrying || refreshing || (!url && effectiveCanRefresh))"
       role="button"
-      tabindex="0"
+      data-tv-skip
       :data-poster-retry="failed || retrying ? '' : undefined"
       :data-poster-refresh="!failed && !retrying && (!url || refreshing) ? '' : undefined"
       :aria-label="failed || retrying ? '重试海报' : '刷新海报'"

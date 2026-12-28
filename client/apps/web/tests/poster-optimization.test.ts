@@ -39,7 +39,12 @@ describe('海报优化（2026-12-28）', () => {
     expect(poster).toContain('if (refreshing.value) return')
     expect(poster).toContain('finishRefresh()')
     expect(poster).toContain('forcePosterFill')
-    expect(poster).toContain('restoreFocusToCard')
+    // TV 重试/刷新胶囊不能成为卡片内的第二个焦点停靠点（会被 ↓ 抢先命中）
+    expect(poster).toContain('data-tv-skip')
+    expect(poster).not.toContain('tabindex="0"')
+    const tvMenu = readWeb('stores', 'tvMenu.ts')
+    expect(tvMenu).toContain('posterPillActionFor')
+    expect(tvMenu).toContain('data-poster-retry')
     const queue = readWeb('utils', 'posterBackfill.ts')
     expect(queue).toContain('const CONCURRENCY = 2')
     expect(queue).toContain('const GAP_MS = 220')

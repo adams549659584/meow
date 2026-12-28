@@ -100,12 +100,13 @@ describe('海报获取稳定性根因防护', () => {
     expect(posterCard).toContain('v-if="!posterFailed"')
   })
 
-  it('TV 遥控有可聚焦的“重试海报”入口，且不会冒泡打开详情', () => {
+  it('TV 重试/刷新胶囊不占遥控焦点（走菜单键动作），点击不会冒泡打开详情', () => {
     expect(posterImage).toContain("import { isTvShell } from '@/compat/shell'")
     expect(posterImage).toContain('v-if="tvShell && (failed || retrying || refreshing || (!url && effectiveCanRefresh))"')
     expect(posterImage).toContain('data-poster-retry')
     expect(posterImage).toContain('data-poster-refresh')
-    expect(posterImage).toContain('tabindex="0"')
+    expect(posterImage).toContain('data-tv-skip')
+    expect(posterImage).not.toContain('tabindex="0"')
     expect(posterImage).toContain('pointer-events-auto')
     expect(posterImage).toContain('@click.stop="onPillClick($event)"')
   })

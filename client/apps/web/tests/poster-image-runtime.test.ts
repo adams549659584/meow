@@ -11,13 +11,22 @@ vi.mock('@/api', () => ({
 
 import PosterImage from '../src/components/common/PosterImage.vue'
 import { __resetPosterBackfillForTest } from '../src/utils/posterBackfill'
+import {
+  closeTvMenu,
+  openTvMenuFor,
+  registerTvMenuHandler,
+  tvMenuActions,
+  tvMenuTitle,
+} from '../src/stores/tvMenu'
 
 describe('PosterImage 重试链路', () => {
   beforeEach(() => {
     fetchDetailMock.mockReset()
     __resetPosterBackfillForTest()
+    closeTvMenu()
   })
   afterEach(() => {
+    closeTvMenu()
     delete document.documentElement.dataset.shell
   })
 
@@ -67,7 +76,7 @@ describe('PosterImage 重试链路', () => {
     expect(w.text()).not.toContain('点击重试')
   })
 
-  it('TV 端失败后提供可聚焦“重试海报”，点击不会冒泡触发外层打开详情', async () => {
+  it('TV 端失败后提供重试胶囊但不占遥控焦点，点击不会冒泡触发外层打开详情', async () => {
     document.documentElement.dataset.shell = 'tv'
     const outerClick = vi.fn()
     const w = mount({
@@ -82,7 +91,8 @@ describe('PosterImage 重试链路', () => {
 
     const retry = w.find('[data-poster-retry]')
     expect(retry.exists()).toBe(true)
-    expect(retry.attributes('tabindex')).toBe('0')
+    expect(retry.attributes('tabindex')).toBeUndefined()
+    expect(retry.attributes('data-tv-skip')).toBeDefined()
     expect(retry.text()).toContain('重试海报')
 
     await retry.trigger('click')
@@ -108,7 +118,7 @@ describe('PosterImage 重试链路', () => {
     expect(outerClick).not.toHaveBeenCalled()
   })
 
-  it('TV 空 src 且允许刷新时提供可聚焦“刷新海报”，点击不冒泡', async () => {
+  it('TV 空 src 且允许刷新时提供刷新胶囊但不占遥控焦点，点击不冒泡', async () => {
     document.documentElement.dataset.shell = 'tv'
     const outerClick = vi.fn()
     const onRefresh = vi.fn()
@@ -120,7 +130,8 @@ describe('PosterImage 重试链路', () => {
     })
     const btn = w.find('[data-poster-refresh]')
     expect(btn.exists()).toBe(true)
-    expect(btn.attributes('tabindex')).toBe('0')
+    expect(btn.attributes('tabindex')).toBeUndefined()
+    expect(btn.attributes('data-tv-skip')).toBeDefined()
     expect(btn.text()).toContain('刷新海报')
     await btn.trigger('click')
     expect(onRefresh).toHaveBeenCalledTimes(1)
@@ -225,53 +236,49 @@ describe('PosterImage 重试链路', () => {
     w.unmount()
   })
 
-  it('TV 重试成功后把焦点显式还给卡片主按钮', async () => {
+  it('TV 菜单键对失败海报提供重试动作，执行后触发胶囊重试且不打开详情', async () => {
     document.documentElement.dataset.shell = 'tv'
+    const outerClick = vi.fn()
     const w = mount({
       components: { PosterImage },
       template:
-        '<div data-poster-card><div><PosterImage src="https://img.test/a.jpg" /></div><button type="button" data-poster-card-action>打开</button></div>',
+        '<div data-poster-card @click="outerClick"><div><PosterImage src="https://img.test/a.jpg" /></div><button type="button" data-poster-card-action aria-label="打开 测试片">打开</button></div>',
+      setup: () => ({ outerClick }),
     })
     await w.find('img').trigger('error')
     await w.find('img').trigger('error')
     await nextTick()
-    const pill = w.find('[data-poster-retry]')
-    expect(pill.exists()).toBe(true)
-    await pill.trigger('click')
+    openTvMenuFor(w.find('[data-poster-card-action]').element)
+    expect(tvMenuTitle()).toBe('测试片')
+    expect(tvMenuActions().map((a) => a.label)).toContain('重试海报')
+    tvMenuActions()[0].run()
     await nextTick()
-    const img = w.find('img')
-    expect(img.exists()).toBe(true)
-    await img.trigger('load')
-    await nextTick()
-    expect(w.find('[data-poster-card-action]').classes()).toContain('meow-tv-focus')
+    expect(outerClick).not.toHaveBeenCalled()
+    expect(w.find('img').attributes('src')).toContain('_r=')
+    closeTvMenu()
     w.unmount()
   })
 
-  it('TV 空海报由父组件异步回源：新图加载成功后焦点仍能还给卡片主按钮', async () => {
+  it('页面已有卡片菜单时追加海报刷新动作，而不是覆盖原有动作', async () => {
     document.documentElement.dataset.shell = 'tv'
-    const { ref } = await import('vue')
+    const off = registerTvMenuHandler(() => ({
+      title: '已有菜单',
+      actions: [{ label: '打开详情', run: vi.fn() }],
+    }))
+    const onRefresh = vi.fn()
     const w = mount({
       components: { PosterImage },
-      setup() {
-        const pic = ref('')
-        const onRefresh = (done: () => void) => {
-          // 模拟 SearchView/历史/收藏：父组件同步写状态后立刻 done()
-          pic.value = 'https://img.test/parent-fill.jpg'
-          done()
-        }
-        return { pic, onRefresh }
-      },
       template:
-        '<div data-poster-card><div><PosterImage :src="pic" can-refresh @refresh="onRefresh" /></div><button type="button" data-poster-card-action>打开</button></div>',
+        '<div data-poster-card><div><PosterImage src="" can-refresh @refresh="onRefresh" /></div><button type="button" data-poster-card-action aria-label="打开 空海报片">打开</button></div>',
+      setup: () => ({ onRefresh }),
     })
-    await w.find('[data-poster-refresh]').trigger('click')
-    await nextTick()
-    await nextTick()
-    const img = w.find('img')
-    expect(img.exists()).toBe(true)
-    await img.trigger('load')
-    await nextTick()
-    expect(w.find('[data-poster-card-action]').classes()).toContain('meow-tv-focus')
+    openTvMenuFor(w.find('[data-poster-card-action]').element)
+    expect(tvMenuTitle()).toBe('已有菜单')
+    expect(tvMenuActions().map((a) => a.label)).toEqual(['打开详情', '刷新海报'])
+    tvMenuActions()[1].run()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    off()
+    closeTvMenu()
     w.unmount()
   })
 })

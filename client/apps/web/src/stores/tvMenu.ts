@@ -41,9 +41,49 @@ export function registerTvMenuHandler(fn: Handler): () => void {
 }
 
 /**
+ * 当前焦点卡片里有失败/空海报时，把重试/刷新胶囊转成菜单键动作。
+ *
+ * <p>胶囊本身不再 `tabindex=0`：它位于卡片主按钮矩形内部，进了 tv-nav 后
+ * 按 ↓ 会先落到同一张卡的胶囊（主轴间隙 0），而不是下一行海报（2026-12-28
+ * 实测首页回归）。遥控用户按菜单键执行同一份 `onPillClick`，卡片仍然只有一个
+ * 可聚焦主按钮；页面自己已有菜单动作时追加在后。
+ */
+function posterPillActionFor(focused: Element | null): TvMenuProvider | null {
+  if (!focused || typeof focused.closest !== 'function') return null
+  const card = focused.closest('[data-poster-card]')
+  if (!card) return null
+  const pill = card.querySelector<HTMLElement>('[data-poster-retry], [data-poster-refresh]')
+  if (!pill) return null
+  const label =
+    (pill.getAttribute('aria-label') || pill.textContent || '').trim() || '重试海报'
+  const actionBtn = card.querySelector<HTMLElement>('[data-poster-card-action]')
+  const rawTitle =
+    actionBtn?.getAttribute('aria-label') ||
+    card.getAttribute('aria-label') ||
+    card.getAttribute('title') ||
+    ''
+  const title = rawTitle.replace(/^打开\s*/, '').trim() || '海报'
+  return {
+    title,
+    actions: [
+      {
+        label,
+        run: () => {
+          try {
+            pill.click()
+          } catch {
+            /* 胶囊已被重渲染掉：这次点击忽略 */
+          }
+        },
+      },
+    ],
+  }
+}
+
+/**
  * 菜单键触发：无处理器或无当前卡片时什么都不做（不弹空面板）。
  *
- * 顺序：先问页面级钩子，再走 provider。
+ * 顺序：先问页面级钩子，再走 provider（含海报重试/刷新动作）。
  *
  * 为什么要有钩子这一层：有些页面对菜单键的期望不是"弹出动作面板"，
  * 而是"把焦点送回某处"——设置页就是这样（用户要求：在右侧内容区按菜单键
@@ -62,7 +102,13 @@ export function openTvMenuFor(focused: Element | null): void {
       /* 钩子出错就走正常 provider，别让菜单键彻底失效 */
     }
   }
-  const p = handler?.(focused)
+  let p = handler?.(focused)
+  const posterMenu = posterPillActionFor(focused)
+  if (posterMenu) {
+    p = p
+      ? { title: p.title || posterMenu.title, actions: [...p.actions, ...posterMenu.actions] }
+      : posterMenu
+  }
   if (p && p.actions.length) {
     cur.value = p
     return
