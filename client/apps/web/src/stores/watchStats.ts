@@ -13,6 +13,8 @@
  * 不会像 history 那样撑到几十 KB 影响 localStorage 和跨端同步。
  */
 
+import { canRecord } from './recordPolicy'
+
 const KEY = 'meow.watch.stats'
 /**
  * 保留多少天。
@@ -83,6 +85,7 @@ let carrySeconds = 0
  * @param seconds 本次推进的秒数（通常是小数）
  */
 export function addWatchTime(seconds: number): void {
+  if (!canRecord()) return
   if (!Number.isFinite(seconds) || seconds <= 0) return
   // 先 clamp 再加残差：一次大跳（seek/切后台回来）不该靠残差累积放大
   carrySeconds += Math.min(30, seconds)

@@ -11,6 +11,15 @@ import { useSavedFlash } from '@/composables/useSavedFlash'
 import { showToast } from '@/stores/toast'
 import WallpaperPicker from '@/components/common/WallpaperPicker.vue'
 import { THEME_MODES, THEME_STYLES, resolveMode } from '@/stores/theme'
+import {
+  DEFAULT_BOSS_SHORTCUT,
+  bossError,
+  bossShortcut,
+  formatBossShortcut,
+  saveBossShortcut,
+} from '@/stores/bossKey'
+import { getExternalPlayerPath, setExternalPlayerPath } from '@/utils/desktopPlayback'
+import { isPrivate } from '@/stores/privacy'
 // iOS 壳：后端是 App 进程内的 JVM 网关，地址由壳写死 —— 设置页要能认出它，
 // 把「后端地址」那行换成只读展示（改了就等于把 App 指向别人的后端）。
 import { currentShell, isIosShell, iosShellInfo } from '@/compat/shell'
@@ -1942,7 +1951,11 @@ const fileInput = ref<HTMLInputElement>()
 const backupMsg = ref('')
 
 function exportBackup() {
-  const data = makeBackup(listHistory(), [], listFavorites())
+  const data = makeBackup(
+    listHistory().filter((x) => !isPrivate(x.site, x.vod_id)),
+    [],
+    listFavorites().filter((x) => !isPrivate(x.site, x.vod_id)),
+  )
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
@@ -5560,6 +5573,33 @@ function syncTvWebCursorSettingOn() {
 // 运行时模块/弹幕载荷是能力（moduleCheck）：老壳没有时不显示对应分区。
 const tvModule = hasTvModule()
 const desktop = isDesktop()
+const bossDraft = ref(bossShortcut.value)
+const bossMsg = ref('')
+const bossSaving = ref(false)
+async function saveBossKey() {
+  bossSaving.value = true
+  bossMsg.value = ''
+  try {
+    await saveBossShortcut(bossDraft.value)
+    bossDraft.value = bossShortcut.value
+    bossMsg.value = `已保存：${formatBossShortcut(bossShortcut.value)}`
+  } catch (e) {
+    bossMsg.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    bossSaving.value = false
+  }
+}
+async function resetBossKey() {
+  bossDraft.value = DEFAULT_BOSS_SHORTCUT
+  await saveBossKey()
+}
+const externalPlayerDraft = ref(getExternalPlayerPath())
+const externalPlayerMsg = ref('')
+function saveExternalPlayer() {
+  setExternalPlayerPath(externalPlayerDraft.value)
+  externalPlayerDraft.value = getExternalPlayerPath()
+  externalPlayerMsg.value = externalPlayerDraft.value ? '已保存外部播放器路径（仅本机）' : '已改为使用系统默认播放器'
+}
 // iOS 壳：ApiServer 默认跑在 App 进程内（JVM）；新壳（2026-11-27 起）也支持
 // 在设置里改连外部后端（壳落 UserDefaults，reload 后由桥注入新 apiBase）。
 const ios = isIosShell()
@@ -11836,6 +11876,53 @@ onBeforeUnmount(() => {
         </button>
         <span class="text-[11px] text-ink-3">只清除「已提示」标记，不改关闭行为</span>
       </div>
+
+      <!-- 老板键：暂停 + 静音 + 隐藏；再次按恢复。快捷键只存本机，不跨端同步 -->
+      <div class="mt-3 rounded-md bg-field px-3 py-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm font-medium text-ink">老板键</span>
+          <span class="text-[11px] text-ink-3">按一下暂停+静音+隐藏，再按恢复原播放与音量</span>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            v-model="bossDraft"
+            class="min-w-[12rem] flex-1 rounded-md border border-line bg-card px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent/60"
+            placeholder="CommandOrControl+Alt+B"
+            aria-label="老板键组合"
+          />
+          <button class="set-btn" :disabled="bossSaving" @click="saveBossKey">
+            {{ bossSaving ? '保存中…' : '保存' }}
+          </button>
+          <button class="set-btn" :disabled="bossSaving" @click="resetBossKey">恢复默认</button>
+        </div>
+        <p class="mt-1.5 text-[11px] text-ink-3">
+          默认 {{ formatBossShortcut(DEFAULT_BOSS_SHORTCUT) }}，支持自定义（如 Ctrl+Shift+Alt+H）。
+          Windows 桌面端系统级全局生效（隐藏后也能恢复），其他形态仅应用内生效；只保存本机不同步。
+        </p>
+        <p v-if="bossMsg" class="mt-1 text-[11px] text-accent">{{ bossMsg }}</p>
+        <p v-if="bossError" class="mt-1 text-[11px] text-hot">{{ bossError }}</p>
+      </div>
+
+      <!-- 桌面端外部播放器：留空走系统默认；填可执行文件路径则用它打开当前媒体地址 -->
+      <div class="mt-3 rounded-md bg-field px-3 py-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm font-medium text-ink">外部播放器</span>
+          <span class="text-[11px] text-ink-3">播放页「更多」→「外部播放器」使用；留空走系统默认</span>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            v-model="externalPlayerDraft"
+            class="min-w-[12rem] flex-1 rounded-md border border-line bg-card px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent/60"
+            placeholder="例如 C:\Program Files\VideoLAN\VLC\vlc.exe"
+            aria-label="外部播放器路径"
+          />
+          <button class="set-btn" @click="saveExternalPlayer">保存</button>
+        </div>
+        <p v-if="externalPlayerMsg" class="mt-1 text-[11px] text-accent">{{ externalPlayerMsg }}</p>
+        <p class="mt-1 text-[11px] text-ink-3">
+          仅对带 http 的播放地址生效（本机代理地址已包含鉴权）；DRM/端内原生播放不适用。
+        </p>
+      </div>
       <p v-if="trayHintMsg" class="mt-1.5 set-hint">{{ trayHintMsg }}</p>
       <p class="mt-1.5 set-hint">
         默认开：点窗口 X 只是收进系统托盘，后端与播放不会中断；想彻底退出请用托盘右键菜单。
@@ -12100,6 +12187,19 @@ onBeforeUnmount(() => {
       </p>
 
       </SettingsAdvanced>
+
+      <!-- 私密空间入口：PIN 门禁与私密收藏/历史的设置都在该页 -->
+      <div class="mt-3 rounded-md bg-field px-3 py-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm font-medium text-ink">私密空间</span>
+          <span class="text-[11px] text-ink-3">4–6 位 PIN 门禁；标记为私密的收藏/历史仅本机可见、不参与跨端同步</span>
+          <button
+            type="button"
+            class="set-btn ml-auto"
+            @click="router.push({ name: 'privateSpace' })"
+          >打开私密空间</button>
+        </div>
+      </div>
 
     
       </template>

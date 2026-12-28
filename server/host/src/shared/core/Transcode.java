@@ -1183,6 +1183,8 @@ public final class Transcode {
         String colorTransfer = "";
         /** 音频声道数（2 / 6 / 8…）。 */
         int channels;
+        /** 音轨条数（显示/播放诊断用；老逻辑只探 a:0）。 */
+        int audioTracks;
         /** 源里是否真的有视频轨 / 音频轨（区分"源没音轨"和"音轨解不了"）。 */
         boolean hasVideo;
         boolean hasAudio;
@@ -1199,6 +1201,15 @@ public final class Transcode {
         if (pf.contains("p012") || pf.contains("12le") || pf.contains("12be")) return 12;
         if (pf.contains("p010") || pf.contains("10le") || pf.contains("10be")) return 10;
         return 8;
+    }
+
+    /** 播放诊断口径的 HDR 标签；未知/空返回空串，由前端显示为“未知”，不乱标 SDR。 */
+    private static String hdrLabelOf(Probe p) {
+        if (p == null) return "";
+        String ct = p.colorTransfer == null ? "" : p.colorTransfer.toLowerCase();
+        if ("smpte2084".equals(ct) || "smpte-st-2084".equals(ct)) return "HDR10";
+        if ("arib-std-b67".equals(ct)) return "HLG";
+        return "";
     }
 
     /** 是否 HDR（PQ / HLG）。探测不到 color_transfer 时按 SDR 处理，绝不乱 tonemap。 */
@@ -1476,7 +1487,13 @@ public final class Transcode {
                 .put("pixfmt", cached.pixFmt == null ? "" : cached.pixFmt)
                 .put("bitDepth", cached.bitDepth)
                 .put("colorTransfer", cached.colorTransfer == null ? "" : cached.colorTransfer)
+                .put("hdr", hdrLabelOf(cached))
+                .put("dolby",
+                        "eac3".equalsIgnoreCase(cached.acodec) || "ec-3".equalsIgnoreCase(cached.acodec)
+                                ? "Dolby Digital Plus"
+                                : ("ac3".equalsIgnoreCase(cached.acodec) ? "Dolby Digital" : ""))
                 .put("channels", cached.channels)
+                .put("audioTracks", cached.audioTracks > 0 ? cached.audioTracks : (cached.hasAudio ? 1 : 0))
                 .put("hasVideo", cached.hasVideo)
                 .put("hasAudio", cached.hasAudio)
                 .put("width", cached.width)
@@ -1523,7 +1540,7 @@ public final class Transcode {
             List<String> a = new ArrayList<>();
             a.add(fp);
             a.add("-v"); a.add("error");
-            a.add("-select_streams"); a.add("a:0");
+            a.add("-select_streams"); a.add("a");
             a.add("-show_entries"); a.add("stream=codec_name,channels");
             a.add("-of"); a.add("csv=p=0");
             addHttpInputOptions(a, source, header);
@@ -1557,7 +1574,13 @@ public final class Transcode {
             }
             String acodec = "";
             int ch = 0;
+            int audioTracks = 0;
             if (ao != null) {
+                // 多音轨时 ffprobe 一行一轨；只取第一轨的 codec/声道，行数记轨数
+                String[] rows = ao.trim().split("\\r?\\n");
+                for (String row : rows) {
+                    if (row != null && !row.trim().isEmpty()) audioTracks++;
+                }
                 String[] af = ao.trim().split("[,\\s]+");
                 if (af.length >= 1) acodec = af[0];
                 if (af.length >= 2) ch = parseIntSafe(af[1], 0);
@@ -1585,6 +1608,7 @@ public final class Transcode {
             p.bitDepth = bitDepthOf(pixFmt);
             p.colorTransfer = colorTransfer;
             p.channels = ch;
+            p.audioTracks = audioTracks;
             p.detail = vcodec + " " + w + "x" + h + (pixFmt.isEmpty() ? "" : " " + pixFmt)
                     + " / " + acodec + " " + ch + "ch"
                     + (colorTransfer.isEmpty() ? "" : " / " + colorTransfer);

@@ -64,6 +64,9 @@ import {
   type Prefs,
 } from '@/stores/prefs'
 import { getSkipMarks, setSkipMark, type SkipMarks } from '@/stores/skipMarks'
+import { incognito, setIncognito } from '@/stores/recordPolicy'
+import { removeFreshHistoryVisit } from '@/stores/history'
+import { clearEpisodeStop, episodeStop, setEpisodeStop } from '@/stores/stopPolicy'
 import { captureVideoFrame } from '@/stores/watchSnapshot'
 import { isTvEnv } from '@/composables/useCardCols'
 import { isIosPhone } from '@/compat/ua'
@@ -72,6 +75,7 @@ import { cleanDmTitle, epBadgeOf } from '@/utils/dmTitle'
 import { seekOutsideProduced } from '@/utils/transcodeSeek'
 import { addSpan, currentTraceId } from '@/trace'
 import { panelMediaLine, type MediaSourceInfo } from '@/utils/mediaInfo'
+import type { MediaProbeResult } from '@/api/library'
 import { reportPlayerEvent } from '@/api/playerEvents'
 import { assToVtt, srtToVtt, subtitleFormat, type MiddleSegment, type SubTrack } from '@/api/playExtras'
 import {
@@ -102,6 +106,7 @@ import {
 } from '@/api/nativeBridge'
 import {
   POWER_ACTION_LABEL,
+  POWER_TIMER_EPISODES,
   POWER_TIMER_MINUTES,
   currentDefaultPowerAction,
   powerActionsFor,
@@ -269,6 +274,12 @@ const props = withDefaults(defineProps<{
   mutedFallback?: boolean
   /** 同线路剧集列表，用于上一集/下一集/选集 */
   episodes?: Array<{ name: string; url: string }>
+  /** 短剧沉浸模式：触屏上下滑切上一集/下一集（否则保持左右分区调亮度/音量） */
+  shortSwipe?: boolean
+  /** 片库/可选后端媒体探测结果（老后端可能为 null；诊断面板仅展示可选字段） */
+  mediaProbe?: MediaProbeResult | null
+  /** 桌面端当前是否处于置顶小窗模式（控制菜单文案） */
+  miniMode?: boolean
   /** 当前集在 episodes 里的下标，-1 表示未知 */
   currentIndex?: number
   /**
@@ -395,6 +406,11 @@ const emit = defineEmits<{
   (e: 'nativePlay'): void
   /** 切集：传目标集的下标 */
   (e: 'switch', index: number): void
+  /** 短剧模式上滑到末集：父组件尝试接下一季，没有则提示已是最后一集 */
+  (e: 'short-next'): void
+  /** 桌面端：交给外部播放器 / 切换置顶小窗 */
+  (e: 'external-player'): void
+  (e: 'mini-toggle'): void
     /** 真正开始出画面（含 MSE/DASH 初始化完成后）：父组件用它兜底续播位置 */
   (e: 'media-playing', pos: number): void
   /**
@@ -525,6 +541,13 @@ const showHelp = ref(false)
 const sleepAt = ref(0)
 let sleepTimer: number | undefined
 const sleepMenu = ref(false)
+const sleepMode = ref<'time' | 'episodes'>(episodeStop.value ? 'episodes' : 'time')
+const sleepSummary = computed(() => {
+  const ep = episodeStop.value
+  if (ep) return `定时${POWER_ACTION_LABEL[ep.action]}·剩 ${ep.remaining} 集`
+  if (sleepAt.value) return `定时${POWER_ACTION_LABEL[powerAction.value]}·剩 ${sleepLeft.value} 分`
+  return ''
+})
 /** 分钟选项容器：展开后滚进可视区（2026-11-26 用户：需要自己上滑才看得到） */
 const sleepMinEl = ref<HTMLElement | null>(null)
 
@@ -603,6 +626,7 @@ function setPower(action: PowerAction, minutes: number) {
   // 重复设置时以新值为准：TV 的原生定时器也要清
   if (isTvShell()) tvCancelPowerTimer()
   if (minutes <= 0) {
+    clearEpisodeStop()
     sleepAt.value = 0
     sleepLeft.value = 0
     // iOS：原生定时器也要撤
@@ -611,6 +635,7 @@ function setPower(action: PowerAction, minutes: number) {
     return
   }
 
+  clearEpisodeStop()
   let act = action
   // 能力表里没有的动作一律降级为"仅暂停"（见 powerAction 初始化处的真机说明）
   if (!powerOptions.includes(act)) act = 'pause'
@@ -685,6 +710,59 @@ function setPower(action: PowerAction, minutes: number) {
     }
   }, 10_000)
   flashMarks(`将在 ${minutes} 分钟后${POWER_ACTION_LABEL[act]}`)
+}
+
+/** 设置按集数定时：清掉按分钟定时，集数在父组件 onEnded 时扣减 */
+function setEpisodePower(action: PowerAction, count: number) {
+  clearInterval(sleepTimer)
+  sleepTimer = undefined
+  sleepAt.value = 0
+  sleepLeft.value = 0
+  if (isTvShell()) tvCancelPowerTimer()
+  if (isIosShell()) iosPowerTimer(0)
+  if (count <= 0) {
+    clearEpisodeStop()
+    flashMarks('已取消定时')
+    return
+  }
+  let act = action
+  if (!powerOptions.includes(act)) act = 'pause'
+  if (isTvShell() && act === 'shutdown') {
+    const probe = tvProbeRoot()
+    if (!probe.ok) {
+      flashMarks(`${probe.reason === 'NO_ROOT' ? '未检测到 root' : '未获得 root 授权'}，本次改为退出应用`)
+      act = 'quit'
+    }
+  }
+  setEpisodeStop(act, count)
+  sleepMode.value = 'episodes'
+  flashMarks(`将在 ${count} 集后${POWER_ACTION_LABEL[act]}`)
+}
+
+/** 按集数定时到点执行动作（PlayView 扣到 0 后调用） */
+function executePowerStop(action: PowerAction) {
+  let act = action
+  if (!powerOptions.includes(act)) act = 'pause'
+  if (iosNative || isIosShell()) {
+    iosNativeCmd('pause')
+    if (act === 'quit') void desktopQuit()
+    flashMarks(act === 'pause' ? '定时到，已暂停播放' : '定时到')
+    return
+  }
+  if (isTvShell() && act !== 'pause') {
+    // TV 关机/退出走原生层（与按分钟定时同一入口）；无 root 的降级已在设置时处理
+    if (!tvStartPowerTimer(500, act)) flashMarks('定时动作执行失败')
+    return
+  }
+  firePowerLocally(act)
+}
+
+/** 全端无痕播放：切换后不写历史/进度/搜索/统计，也不触发跨端同步 */
+function toggleIncognitoMode() {
+  const next = !incognito.value
+  setIncognito(next)
+  if (next && props.site && props.vodId) removeFreshHistoryVisit(props.site, props.vodId)
+  flashMarks(next ? '无痕播放已开启：不记录历史与进度' : '无痕播放已关闭')
 }
 
 /**
@@ -2486,6 +2564,60 @@ function collectDebug() {
   const dropped = q?.droppedVideoFrames ?? null
   const total = q?.totalVideoFrames ?? null
 
+  // ---- 播放诊断扩展：协议/容器、音轨数、HDR/杜比、解码路径 ----
+  // 老后端没有 mediaProbe/hdr/audioTracks → 用浏览器可观测值兜底，不伪造结论。
+  const srcNoHash = String(props.src || '').split('#')[0]
+  const fmt = String(props.playFormat || '').toLowerCase()
+  const pathLower = (() => {
+    try {
+      return new URL(srcNoHash, location.origin).pathname.toLowerCase()
+    } catch {
+      return srcNoHash.split('?')[0].toLowerCase()
+    }
+  })()
+  const extMatch = pathLower.match(/\.([a-z0-9]{2,6})$/)
+  const ext = extMatch ? extMatch[1] : ''
+  const protocol = h || ext === 'm3u8' || fmt.includes('mpegurl')
+    ? 'HLS'
+    : fmt.includes('dash') || ext === 'mpd'
+      ? 'DASH'
+      : ext === 'flv'
+        ? 'FLV'
+        : 'HTTP'
+  const container = ext
+    ? ext.toUpperCase()
+    : protocol === 'HLS' ? 'HLS/TS' : protocol === 'DASH' ? 'MPD' : (fmt || '未知')
+  const hlsAttrs = (lv as unknown as { attrs?: Record<string, string> } | undefined)?.attrs || {}
+  const videoRange = String(hlsAttrs['VIDEO-RANGE'] || hlsAttrs['VIDEO-RANGE-URI'] || '').toUpperCase()
+  const transfer = String(props.mediaProbe?.colorTransfer || '').toLowerCase()
+  const probeHdr = String(props.mediaProbe?.hdr || '')
+  let hdr = ''
+  if (/DOVI|DOLBY|DVH1|DVHE/.test(videoRange + ' ' + codecs)) hdr = 'Dolby Vision'
+  else if (probeHdr) hdr = probeHdr
+  else if (videoRange === 'PQ' || /2084|pq/.test(transfer)) hdr = 'HDR10'
+  else if (videoRange === 'HLG' || /hlg|std-b67/.test(transfer)) hdr = 'HLG'
+  else if (videoRange === 'SDR') hdr = 'SDR'
+  const audioElTracks = (v as HTMLVideoElement & { audioTracks?: { length?: number } }).audioTracks
+  const audioTracks =
+    typeof audioElTracks?.length === 'number' && audioElTracks.length > 0
+      ? audioElTracks.length
+      : typeof props.mediaProbe?.audioTracks === 'number'
+        ? props.mediaProbe.audioTracks
+        : audioCodec || audioDecoded
+          ? 1
+          : null
+  const dolby = props.mediaProbe?.dolby
+    || (/^(ec-3|eac3)/i.test(audioCodec) ? 'Dolby Digital Plus' : /^(ac-3|ac3)/i.test(audioCodec) ? 'Dolby Digital' : '')
+  const decoder = iosNative
+    ? 'iOS 原生 VLCKit'
+    : props.mediaInfo?.via === 'native'
+      ? '端内原生播放器'
+      : props.mediaInfo?.via === 'transcode'
+        ? `转码(${props.mediaInfo.hw ? '硬解' : '软编'})`
+        : h
+          ? 'hls.js(MSE)'
+          : '浏览器原生'
+
   return {
     // ---- 内核层 ----
     video: {
@@ -2502,6 +2634,12 @@ function collectDebug() {
       dropRate: dropped !== null && total ? +((dropped / total) * 100).toFixed(1) : null,
       audioCodec: audioCodec || null,
       audioDecoded: typeof audioDecoded === 'number' ? audioDecoded : null,
+      protocol,
+      container,
+      audioTracks,
+      hdr: hdr || null,
+      dolby: dolby || null,
+      decoder,
       mediaError: v.error ? `code ${v.error.code}` : null,
       // 已缓冲区间段数：>1 说明中间有洞（换台/拖进度后常见）
       bufferedRanges: v.buffered.length,
@@ -4762,6 +4900,8 @@ let longPressScanned = false
 let longPressTimer: number | undefined
 /** 长按起点，用于判断是"长按"还是"滑动手势" */
 let pressStart = { x: 0, y: 0 }
+/** 短剧模式下的竖向手势位移；null=本手势未判定为短剧切集 */
+let shortSwipeDy: number | null = null
 
 function onStagePointerDown(e: PointerEvent) {
   // 锁定状态：不记快照、不起长按/手势，点屏只闪解锁按钮
@@ -4784,6 +4924,7 @@ function onStagePointerDown(e: PointerEvent) {
   lastDownAt = pressAt
   // 手势起点对触屏与鼠标都记录：横滑 seek 两端共用
   pressStart = { x: e.clientX, y: e.clientY }
+  shortSwipeDy = null
   swipe.reset(e.clientX)
   hseekReset(e)
   if (!isTouch.value || e.pointerType === 'mouse') return
@@ -4869,6 +5010,25 @@ function onStagePointerMove(e: PointerEvent) {
   if (isMouse) {
     if (!(e.buttons & 1)) return
   } else if (!isTouch.value) {
+    return
+  }
+  // 短剧沉浸模式：触屏竖向滑动切上一集/下一集（纵向满足阈值即锁定，
+  // 不再进入左右分区的亮度/音量手势；横滑 seek 仍由上面的 hseek 分支处理）
+  if (props.shortSwipe && !isMouse && shortSwipeDy === null) {
+    const sdx = e.clientX - pressStart.x
+    const sdy = e.clientY - pressStart.y
+    const panelOpen = showEpPanel.value || showLinePanel.value || showDmPanel.value || showMore.value || showDmSearch.value
+    if (!panelOpen && Math.abs(sdy) > 18 && Math.abs(sdy) >= Math.abs(sdx) * 1.2) {
+      shortSwipeDy = sdy
+      endLongPress()
+      suppressNextClick()
+      e.preventDefault()
+      return
+    }
+  }
+  if (shortSwipeDy !== null) {
+    shortSwipeDy = e.clientY - pressStart.y
+    e.preventDefault()
     return
   }
   const dx = e.clientX - pressStart.x
@@ -5198,6 +5358,20 @@ function onStagePointerUp(e: PointerEvent) {
     endHseek(true)
     return
   }
+  if (shortSwipeDy !== null) {
+    const dy = e.clientY - pressStart.y
+    shortSwipeDy = null
+    endLongPress()
+    suppressNextClick()
+    if (dy <= -56) {
+      if (hasNext.value) goNext()
+      else emit('short-next')
+    } else if (dy >= 56) {
+      if (hasPrev.value) goPrev()
+      else flashMarks('已是第一集')
+    }
+    return
+  }
   if (swipe.active) {
     endSwipe()
     return
@@ -5216,6 +5390,7 @@ function onStagePointerUp(e: PointerEvent) {
 /** 系统打断手势（pointercancel）：横滑回退预览，不提交 seek */
 function onStagePointerCancel() {
   if (locked.value) return
+  shortSwipeDy = null
   if (hseek.active) {
     endHseek(false)
     return
@@ -11391,6 +11566,8 @@ defineExpose({
   cycleSubtitleTrack,
   setSubtitleTrack,
   disableSubtitle,
+  /** 按集数定时到点执行（父组件 onEnded 扣减到 0 时调用） */
+  executePowerStop,
 })
 </script>
 
@@ -11907,6 +12084,11 @@ defineExpose({
           <div class="text-ink-3">内核</div>
           <div class="flex flex-wrap gap-x-3">
             <span>解析 {{ debugSnapshot.video.resolution }}</span>
+            <span>{{ debugSnapshot.video.protocol }}<template v-if="debugSnapshot.video.container"> · {{ debugSnapshot.video.container }}</template></span>
+            <span v-if="debugSnapshot.video.decoder">解码 {{ debugSnapshot.video.decoder }}</span>
+            <span v-if="debugSnapshot.video.hdr">HDR {{ debugSnapshot.video.hdr }}</span>
+            <span v-if="debugSnapshot.video.dolby" class="text-warn">{{ debugSnapshot.video.dolby }}</span>
+            <span v-if="debugSnapshot.video.audioTracks != null">音轨 {{ debugSnapshot.video.audioTracks }}</span>
             <span v-if="debugSnapshot.hls?.codecs">编码 {{ debugSnapshot.hls.codecs }}</span>
             <span v-if="debugSnapshot.video.audioCodec">音频 {{ debugSnapshot.video.audioCodec }}</span>
             <span
@@ -12764,6 +12946,29 @@ defineExpose({
           {{ marks.outro ? `片尾：${fmtClock(duration - marks.outro)}（点此取消）` : '片尾标记' }}
         </button>
       </div>
+      <!-- 桌面端：外部播放器 / 置顶小窗 -->
+      <button
+        v-if="isDesktopShell()"
+        class="menu-item"
+        @click="emit('external-player'); openPanel(null)"
+      >
+        <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M14 3h7v7M21 3l-9 9M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+        </svg>
+        外部播放器
+      </button>
+      <button
+        v-if="isDesktopShell()"
+        class="menu-item"
+        :class="miniMode ? 'text-player' : ''"
+        @click="emit('mini-toggle'); openPanel(null)"
+      >
+        <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="2" y="4" width="20" height="16" rx="2" />
+          <path d="M14 10h5v4h-5z" />
+        </svg>
+        {{ miniMode ? '退出置顶小窗' : '置顶小窗' }}
+      </button>
       <button
         v-if="hasPip"
         class="menu-item"
@@ -12880,12 +13085,12 @@ defineExpose({
         下载整季
       </button>
       <div class="my-1 h-px bg-white/10" />
-      <!-- 定时电源动作：关机 / 休眠 / 退出应用 / 仅暂停 -->
+      <!-- 定时电源动作：关机 / 休眠 / 退出应用 / 仅暂停（按时间或按集数） -->
       <button class="menu-item" @click.stop="toggleSleepMenu">
         <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
         </svg>
-        {{ sleepAt ? `定时${POWER_ACTION_LABEL[powerAction]}·剩 ${sleepLeft} 分` : '定时电源动作' }}
+        {{ sleepSummary || '定时电源动作' }}
       </button>
       <div v-if="sleepMenu" class="mb-1 rounded-md bg-white/5 p-1" @click.stop>
         <div class="px-2 py-1 text-[10px] text-ink-3">到点做什么</div>
@@ -12899,19 +13104,57 @@ defineExpose({
           {{ POWER_ACTION_LABEL[a] }}{{ a === 'shutdown' ? '（需要 root）' : '' }}
         </button>
         <div class="my-1 h-px bg-white/10" />
-        <!-- 分钟选项：展开后自动滚进可视区（见 toggleSleepMenu） -->
-        <div ref="sleepMinEl">
+        <div class="flex gap-1 px-1 pb-1">
           <button
-            v-for="m in POWER_TIMER_MINUTES"
-            :key="m"
-            class="block w-full rounded px-2 py-1 text-left text-[11px] transition hover:bg-white/10"
-            :class="(m === 0 && !sleepAt) || (m > 0 && sleepLeft === m) ? 'text-accent' : 'text-ink-2'"
-            @click="setPower(powerAction, m); sleepMenu = false"
-          >
-            {{ m === 0 ? '关闭定时' : `${m} 分钟后${POWER_ACTION_LABEL[powerAction]}` }}
-          </button>
+            class="flex-1 rounded px-1 py-1 text-[10px] transition"
+            :class="sleepMode === 'time' ? 'bg-white/10 text-accent' : 'text-ink-2 hover:bg-white/10'"
+            @click="sleepMode = 'time'"
+          >按时间</button>
+          <button
+            class="flex-1 rounded px-1 py-1 text-[10px] transition"
+            :class="sleepMode === 'episodes' ? 'bg-white/10 text-accent' : 'text-ink-2 hover:bg-white/10'"
+            @click="sleepMode = 'episodes'"
+          >按集数</button>
+        </div>
+        <!-- 选项：展开后自动滚进可视区（见 toggleSleepMenu） -->
+        <div ref="sleepMinEl">
+          <template v-if="sleepMode === 'episodes'">
+            <button
+              v-for="n in POWER_TIMER_EPISODES"
+              :key="n"
+              class="block w-full rounded px-2 py-1 text-left text-[11px] transition hover:bg-white/10"
+              :class="(n === 0 && !episodeStop) || (n > 0 && episodeStop && episodeStop.total === n && episodeStop.remaining === n) ? 'text-accent' : 'text-ink-2'"
+              @click="n === 0 ? setEpisodePower(powerAction, 0) : setEpisodePower(powerAction, n); sleepMenu = false"
+            >
+              {{ n === 0 ? '关闭定时' : `${n} 集后${POWER_ACTION_LABEL[powerAction]}` }}
+            </button>
+          </template>
+          <template v-else>
+            <button
+              v-for="m in POWER_TIMER_MINUTES"
+              :key="m"
+              class="block w-full rounded px-2 py-1 text-left text-[11px] transition hover:bg-white/10"
+              :class="(m === 0 && !sleepAt) || (m > 0 && sleepLeft === m) ? 'text-accent' : 'text-ink-2'"
+              @click="setPower(powerAction, m); sleepMenu = false"
+            >
+              {{ m === 0 ? '关闭定时' : `${m} 分钟后${POWER_ACTION_LABEL[powerAction]}` }}
+            </button>
+          </template>
         </div>
       </div>
+
+      <!-- 全端无痕播放：不写历史/进度/搜索/收藏更新/统计，不触发跨端同步 -->
+      <button
+        class="menu-item"
+        :class="incognito ? 'text-player' : ''"
+        @click="toggleIncognitoMode(); openPanel(null)"
+      >
+        <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M3 12c2.5-4.2 5.6-6.3 9-6.3S18.5 7.8 21 12c-2.5 4.2-5.6 6.3-9 6.3S5.5 16.2 3 12z" />
+          <circle cx="12" cy="12" r="2.5" />
+        </svg>
+        {{ incognito ? '无痕播放（开）' : '无痕播放' }}
+      </button>
 
       <!-- 快捷键说明：十几条快捷键此前没有任何入口 -->
       <button class="menu-item" @click="toggleHelp($event)">

@@ -6,6 +6,7 @@ import { useReducedMotion } from '@/composables/useReducedMotion'
 import { useAppStore } from '@/stores/app'
 import { listHistory } from '@/stores/history'
 import { listFavorites } from '@/stores/favorites'
+import { isPrivate } from '@/stores/privacy'
 import { pendingUpdateCount } from '@/stores/favUpdates'
 import { getPrefs, getWebdav, normalizeHomeSourceOrder, type HomeSourceKey, type Prefs } from '@/stores/prefs'
 import { getSyncStatus, onSyncStatus, type SyncStatus } from '@/stores/sync'
@@ -178,13 +179,13 @@ const isSearchPage = computed(() => route.name === 'search')
 const historyCount = computed(() => {
   // 依赖 route.fullPath 才会在导航后重新求值
   void route.fullPath
-  return listHistory().length
+  return listHistory().filter((x) => !isPrivate(x.site, x.vod_id)).length
 })
 
 /** 同 historyCount：收藏也可能在详情页改完后回到别的页面 */
 const favoriteCount = computed(() => {
   void route.fullPath
-  return listFavorites().length
+  return listFavorites().filter((x) => !isPrivate(x.site, x.vod_id)).length
 })
 
 /**

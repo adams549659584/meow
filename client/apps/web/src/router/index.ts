@@ -15,6 +15,16 @@ const router = createRouter({
      * /home 显式重定向 + 未知路径一律回首页，宁可回首页也不要白屏。
      */
     { path: '/home', redirect: '/' },
+    {
+      path: '/short/:site',
+      name: 'shortPlay',
+      component: () => import('@/views/ShortPlayView.vue'),
+    },
+    {
+      path: '/private',
+      name: 'privateSpace',
+      component: () => import('@/views/PrivateView.vue'),
+    },
     { path: '/:pathMatch(.*)*', redirect: '/' },
     {
       path: '/category/:site',

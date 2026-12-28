@@ -11,6 +11,7 @@ import {
   fetchPlay,
   fetchPolicy,
   fetchStateProgress,
+  isDesktop,
   parsePlayLines,
   prefetchDanmaku,
   probeBackend,
@@ -21,6 +22,7 @@ import {
   proxyStream,
   reportClientLog,
   sanitizeCastHeader,
+  tauriInvoke,
 } from '@/api'
 import {
   cacheIdFor,
@@ -73,7 +75,9 @@ import { isPlayErrorPayload, shouldTranscode, type PlayErrorKind, type PlayError
 import { logEvent } from '@/api/logs'
 import { appVersion } from '@/stores/appUpdate'
 import PanLoginDialog from '@/components/common/PanLoginDialog.vue'
-import type { PlayResult, VodItem } from '@/api/types'
+import type { PlayResult, SeriesInfo, VodItem } from '@/api/types'
+import { nextSeasonOf } from '@/utils/seriesQueue'
+import { getExternalPlayerPath } from '@/utils/desktopPlayback'
 import { getPrefs, setPref } from '@/stores/prefs'
 import { getDmOffset } from '@/stores/dmOffset'
 import { isIosShell, isTvEnv, isTvShell, isWideLayout } from '@/compat/shell'
@@ -96,6 +100,7 @@ import {
 } from '@/stores/favUpdates'
 import { useAppStore } from '@/stores/app'
 import { addWatchTime } from '@/stores/watchStats'
+import { episodeStop, onEpisodeCompleted } from '@/stores/stopPolicy'
 import { saveWatchSnapshot } from '@/stores/watchSnapshot'
 import {
   deletePlayPrefetch,
@@ -637,6 +642,9 @@ function onPanLoginSuccess(): void {
 let playEpoch = 0
 /** 当前播放源的编码信息（转码/原生回传），面板与提示条用 */
 const mediaInfo = ref<MediaSourceInfo | null>(null)
+/** 多季关系（源明确返回才使用，不按标题猜季） */
+const seriesInfo = ref<SeriesInfo | null>(null)
+let nextSeasonBusy = false
 /** token 过期换新地址后续播的位置（秒）；播放器应用后清零 */
 const refreshSeekAt = ref(0)
 let staleRefreshBusy = false
@@ -1193,6 +1201,7 @@ async function ensurePlaylist() {
     if (v.vod_pic) metaPic.value = v.vod_pic
     if (v.vod_name) metaName.value = v.vod_name
     if (v.vod_remarks) metaRemarks.value = v.vod_remarks
+    if (v.vod_series) seriesInfo.value = v.vod_series
     // 按历史成功率排序（#16）：稳定能播的排前，全失败的排后
     lines.value = sortLinesByHealth(site, parsePlayLines(v.vod_play_from || '', v.vod_play_url || ''))
     linesCache = lines.value
@@ -1518,6 +1527,7 @@ async function load() {
     // 快速切集/换线：上一轮请求晚到不能覆盖当前这一集
     if (myEpoch !== playEpoch) return
     play.value = r
+    if (r.series) seriesInfo.value = r.series
     if (r.msg && r.url) {
       lastResolveWarning.value = r.msg
       logEvent('warn', 'play', `[PLAY_RESOLVE_WARNING] ${r.msg.slice(0, 200)}`)
@@ -2842,8 +2852,21 @@ function onEnded() {
   // 看完了，清掉进度，下次进来从头开始
   if (vodId) clearProgress({ site, vod_id: vodId })
 
+  // 按集数定时：只在“自然播完 / 跳过片尾”这一真实完集点扣减；
+  // 手动切集不经过这里，所以不会误扣。归零后取消自动连播并执行选定动作。
+  const stopAction = onEpisodeCompleted()
+  if (stopAction) {
+    cancelCountdown()
+    const p = player.value as unknown as { executePowerStop?: (a: typeof stopAction) => void } | undefined
+    if (typeof p?.executePowerStop === 'function') p.executePowerStop(stopAction)
+    return
+  }
+
   const i = currentIndex.value
   const hasNextEp = i >= 0 && i + 1 < playlist.value.length
+  if (episodeStop.value) {
+    showPlayToast(`按集数定时：还有 ${episodeStop.value.remaining} 集`, 1800)
+  }
   const biliNext =
     !hasNextEp &&
     isBiliPlay.value &&
@@ -2852,26 +2875,124 @@ function onEnded() {
     biliRelated.value.length
       ? biliRelated.value[0]
       : null
+  const nextSeason = !hasNextEp && !biliNext ? nextSeasonOf(seriesInfo.value, vodId) : null
 
   switch (prefs.autoNextMode) {
     case 'off':
       return
     case 'immediate':
       if (hasNextEp) switchEpisode(i + 1)
+      else if (nextSeason) void playNextSeason()
       else if (biliNext) playBiliRelated(biliNext)
       return
     case 'countdown':
     default:
       if (hasNextEp) startCountdown(i + 1)
+      else if (nextSeason) startSeasonCountdown()
       else if (biliNext) startBiliCountdown(biliNext)
       return
+  }
+}
+
+/** 短剧沉浸模式（从竖屏刷剧入口带 short=1 进入） */
+const isShortMode = computed(() => route.query.short === '1')
+
+/** 桌面端置顶小窗 & 外部播放器 */
+const miniMode = ref(false)
+async function toggleMiniMode() {
+  if (!isDesktop()) return
+  try {
+    const on = await tauriInvoke<boolean>('desktop_set_mini_mode', { enabled: !miniMode.value })
+    miniMode.value = !!on
+    if (on) document.documentElement.dataset.mini = '1'
+    else delete document.documentElement.dataset.mini
+  } catch (e) {
+    showPlayToast(`置顶小窗不可用：${e instanceof Error ? e.message : String(e)}`, 2400)
+  }
+}
+async function openExternalPlayer() {
+  if (!isDesktop()) return
+  let url = src.value || playableSrc.value
+  if (!url) {
+    showPlayToast('当前没有可播放地址', 1600)
+    return
+  }
+  if (!/^https?:/i.test(url)) {
+    try {
+      url = new URL(url, apiBase() || location.origin).toString()
+    } catch { /* 交给壳报错 */ }
+  }
+  try {
+    await tauriInvoke('desktop_open_external_player', {
+      url,
+      player: getExternalPlayerPath() || null,
+    })
+    showPlayToast('已交给外部播放器', 1800)
+  } catch (e) {
+    showPlayToast(`外部播放器不可用：${e instanceof Error ? e.message : String(e)}`, 2400)
+  }
+}
+onBeforeUnmount(() => {
+  if (miniMode.value) {
+    void tauriInvoke('desktop_set_mini_mode', { enabled: false }).catch(() => {})
+    delete document.documentElement.dataset.mini
+  }
+})
+
+function onShortNext() {
+  if (nextSeasonOf(seriesInfo.value, vodId)) {
+    void playNextSeason()
+    return
+  }
+  showPlayToast('已是最后一集', 1600)
+}
+
+/** 自动/倒计时进入下一季第一集（只在源给了可靠季关系时调用） */
+async function playNextSeason(): Promise<boolean> {
+  if (nextSeasonBusy) return false
+  const target = nextSeasonOf(seriesInfo.value, vodId)
+  if (!target) return false
+  nextSeasonBusy = true
+  const targetSite = target.site || site
+  try {
+    const r = await fetchDetail(targetSite, target.vod_id)
+    const v = r.list?.[0]
+    if (!v) throw new Error('下一季详情为空')
+    const nextLines = sortLinesByHealth(
+      targetSite,
+      parsePlayLines(v.vod_play_from || '', v.vod_play_url || ''),
+    )
+    const line = nextLines.find((l) => l.name === flag.value) || nextLines[0]
+    const first = line?.episodes?.[0]
+    if (!line || !first) throw new Error('下一季没有可播集')
+    cancelCountdown()
+    await router.replace({
+      name: 'play',
+      params: { site: targetSite },
+      query: {
+        flag: line.name,
+        id: first.url,
+        name: v.vod_name || target.title || title,
+        ep: first.name,
+        vod: target.vod_id,
+        year: v.vod_year || undefined,
+        pic: v.vod_pic || undefined,
+        list: JSON.stringify(line.episodes),
+      },
+    })
+    return true
+  } catch {
+    showPlayToast('下一季暂不可用', 2200)
+    return false
+  } finally {
+    nextSeasonBusy = false
   }
 }
 
 // ---------------------------------------------------------------- 连播倒计时
 
 /** 倒计时浮层状态；null = 不显示。bili=VodItem 表示「相关推荐」的下一条 */
-const countdown = ref<{ next: number; left: number; bili?: VodItem } | null>(null)
+const countdown = ref<{ next: number; left: number; bili?: VodItem; season?: boolean } | null>(null)
 let countdownTimer: number | undefined
 
 function startCountdown(nextIndex: number) {
@@ -2884,6 +3005,19 @@ function startCountdown(nextIndex: number) {
     if (c.left > 0) return
     cancelCountdown()
     switchEpisode(c.next)
+  }, 1000)
+}
+
+function startSeasonCountdown() {
+  cancelCountdown()
+  countdown.value = { next: -1, left: prefs.autoNextDelay || 5, season: true }
+  countdownTimer = window.setInterval(() => {
+    const c = countdown.value
+    if (!c) return
+    c.left -= 1
+    if (c.left > 0) return
+    cancelCountdown()
+    if (c.season) void playNextSeason()
   }, 1000)
 }
 
@@ -2916,6 +3050,11 @@ function playNextNow() {
     playBiliRelated(item)
     return
   }
+  if (c.season) {
+    cancelCountdown()
+    void playNextSeason()
+    return
+  }
   const next = c.next
   cancelCountdown()
   switchEpisode(next)
@@ -2925,6 +3064,7 @@ const nextEpName = computed(() => {
   const c = countdown.value
   if (!c) return ''
   if (c.bili) return c.bili.vod_name || '相关推荐'
+  if (c.season) return '下一季'
   return playlist.value[c.next]?.name || `第 ${c.next + 1} 集`
 })
 
@@ -7165,6 +7305,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="fixed inset-0 bg-black">
+    <!-- 置顶小窗：唯一的退出入口（小窗里没有顶栏，退出后恢复原窗口大小/位置） -->
+    <button
+      v-if="miniMode"
+      type="button"
+      class="fixed right-2 top-2 z-[90] rounded-full bg-black/65 px-3 py-1 text-xs text-white backdrop-blur transition hover:bg-black/85"
+      @click="toggleMiniMode"
+    >退出小窗</button>
     <!--
       整页加载态只在「还没有任何可播地址」时出现（首次进页面 / 出错后重试）。
       换集/换线时 src 保留上一集地址、播放器继续挂载，加载提示改成播放器里的
@@ -7394,6 +7541,11 @@ onBeforeUnmount(() => {
       :title="`${displayTitle()}${epName ? ' · ' + epName : ''}`"
       :episodes="playlist"
       :current-index="currentIndex"
+      :short-swipe="isShortMode"
+      :media-probe="mediaProbe"
+      :mini-mode="miniMode"
+      @external-player="openExternalPlayer"
+      @mini-toggle="toggleMiniMode"
       :new-from-ep="newEps ? newEps.from : 0"
       :lines="lines"
       :line-name="flag"
@@ -7444,6 +7596,7 @@ onBeforeUnmount(() => {
       @line="switchLine"
       @native-play="tryNative"
       @switch="switchEpisode"
+      @short-next="onShortNext"
       @download="downloadCurrent"
       @download-all="downloadAll"
       @cast="openCast"

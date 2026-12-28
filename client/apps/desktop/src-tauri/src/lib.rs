@@ -1,4 +1,5 @@
 mod appupdate;
+mod boss_key;
 mod download_plan;
 mod egress;
 mod hostlog;
@@ -12,7 +13,20 @@ mod tray;
 use installer::{Index, Installer, Progress, SourceList};
 use plugins::{Phase, PluginManager, PluginState};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size};
+
+/// 置顶小窗进入前的窗口状态；退出/恢复时按原样还原。
+#[derive(Default)]
+struct MiniModeState {
+    saved: Mutex<Option<MiniSaved>>,
+}
+
+struct MiniSaved {
+    size: PhysicalSize<u32>,
+    pos: Option<PhysicalPosition<i32>>,
+    maximized: bool,
+}
 
 /// 插件目录位置。
 ///
@@ -212,6 +226,143 @@ fn desktop_debug_port(app: tauri::AppHandle) -> bool {
 #[tauri::command]
 fn desktop_set_debug_port(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     tray::set_debug_port(&app, enabled)
+}
+
+#[tauri::command]
+fn desktop_boss_key_supported() -> bool {
+    boss_key::supported()
+}
+
+#[tauri::command]
+fn desktop_boss_key_set(
+    shortcut: String,
+    state: tauri::State<'_, boss_key::BossKeyState>,
+) -> Result<(), String> {
+    boss_key::set_shortcut(&state, &shortcut)
+}
+
+/// 老板键恢复：把主窗口从隐藏/托盘拉回前台（与托盘显示同一入口）。
+#[tauri::command]
+fn desktop_show_window(app: tauri::AppHandle) {
+    show_main_window(&app);
+}
+
+/// 置顶小窗：把主窗口缩成右下角 420×280 小窗并置顶；再次调用恢复原大小/位置。
+/// 返回 true = 当前处于小窗；false = 已恢复。
+#[tauri::command]
+fn desktop_set_mini_mode(
+    app: tauri::AppHandle,
+    enabled: bool,
+    state: tauri::State<'_, MiniModeState>,
+) -> Result<bool, String> {
+    let w = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+    if enabled {
+        let mut guard = state.saved.lock().map_err(|_| "小窗状态锁异常".to_string())?;
+        if guard.is_some() {
+            return Ok(true);
+        }
+        let maximized = w.is_maximized().unwrap_or(false);
+        let size = w.outer_size().map_err(|e| format!("读取窗口大小失败：{e}"))?;
+        let pos = w.outer_position().ok();
+        if w.is_fullscreen().unwrap_or(false) {
+            let _ = w.set_fullscreen(false);
+        }
+        if maximized {
+            let _ = w.unmaximize();
+        }
+        *guard = Some(MiniSaved { size, pos, maximized });
+        let _ = w.set_min_size(Some(Size::Logical(LogicalSize::new(320.0, 200.0))));
+        let _ = w.set_always_on_top(true);
+        let mini_w = 420u32;
+        let mini_h = 280u32;
+        let _ = w.set_size(Size::Physical(PhysicalSize::new(mini_w, mini_h)));
+        if let Ok(Some(mon)) = w.current_monitor() {
+            let ms = mon.size();
+            let mp = mon.position();
+            let x = (mp.x + ms.width as i32 - mini_w as i32 - 24).max(mp.x);
+            let y = (mp.y + ms.height as i32 - mini_h as i32 - 64).max(mp.y);
+            let _ = w.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+        }
+        let _ = w.set_focus();
+        Ok(true)
+    } else {
+        let mut guard = state.saved.lock().map_err(|_| "小窗状态锁异常".to_string())?;
+        let saved = guard.take();
+        let _ = w.set_always_on_top(false);
+        let _ = w.set_min_size(Some(Size::Logical(LogicalSize::new(1024.0, 640.0))));
+        if let Some(s) = saved {
+            let _ = w.set_size(Size::Physical(s.size));
+            if let Some(p) = s.pos {
+                let _ = w.set_position(Position::Physical(p));
+            }
+            if s.maximized {
+                let _ = w.maximize();
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// 外部播放器：默认交给系统默认程序打开；设置里可指定播放器可执行文件路径。
+#[tauri::command]
+fn desktop_open_external_player(url: String, player: Option<String>) -> Result<(), String> {
+    let u = url.trim().to_string();
+    if !(u.starts_with("http://") || u.starts_with("https://")) {
+        return Err("外部播放器只接受 http(s) 媒体地址".to_string());
+    }
+    if let Some(p) = player.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if !std::path::Path::new(&p).exists() {
+            return Err(format!("指定的外部播放器不存在：{p}"));
+        }
+        std::process::Command::new(&p)
+            .arg(&u)
+            .spawn()
+            .map_err(|e| format!("启动外部播放器失败：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        fn wide(s: &str) -> Vec<u16> {
+            std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        }
+        let verb = wide("open");
+        let file = wide(&u);
+        let ret = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (ret as isize) <= 32 {
+            return Err("系统中没有可打开该媒体地址的默认播放器".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&u)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("启动系统播放器失败：{e}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&u)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("启动系统播放器失败：{e}"))
+    }
 }
 
 /// 首次关闭提示里的「隐藏到托盘」按钮。
@@ -1540,6 +1691,11 @@ pub fn run() {
                 Err(e) => eprintln!("[tray] init failed: {e}"),
             }
 
+            // 桌面端老板键（系统级全局热键；不支持平台由前端降级为应用内快捷键）
+            let boss_state = boss_key::init(&handle);
+            app.manage(boss_state);
+            app.manage(MiniModeState::default());
+
             // 插件安装器：负责下载/校验/解压/原子替换/回滚。
             // 插件源优先读上次保存的 plugin-source.txt，便于自建镜像。
             let inst = Arc::new(Installer::new(root, app_data.clone()));
@@ -1615,6 +1771,11 @@ pub fn run() {
             desktop_debug_port,
             desktop_set_debug_port,
             desktop_hide_to_tray,
+            desktop_show_window,
+            desktop_set_mini_mode,
+            desktop_open_external_player,
+            desktop_boss_key_supported,
+            desktop_boss_key_set,
             desktop_quit,
             desktop_set_window_bg,
             desktop_set_cursor_visible,

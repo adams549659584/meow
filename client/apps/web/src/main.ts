@@ -53,6 +53,7 @@ import { installDiagnostics } from './diagnostics'
 import { installToolBridge } from './ai/bridge'
 import { installMediaExclusivity } from './utils/mediaExclusive'
 import { autoPullOnStart, cancelPending, flushUpload, scheduleUpload } from './stores/sync'
+import { isIncognito } from './stores/recordPolicy'
 import { applyRemoteHistory, flushHistoryTombstones, listHistory } from './stores/history'
 import {
   applyRemoteFavorites,
@@ -80,6 +81,8 @@ import { registerAction } from './actions/registry'
 import { exportDiagnosticsBundle } from './utils/diagnosticsExport'
 import { setBackupUpdateSource, setUpdateSource, setUpdateToken } from './api/appUpdate'
 import * as appUpdateStore from './stores/appUpdate'
+import { initBossKey } from './stores/bossKey'
+import { isPrivate } from './stores/privacy'
 import { clearClientLogs, readEvents } from './api/logs'
 
 // TV 壳靠 UA 标记识别；PC 浏览器想模拟电视布局用 `?tv=1`。
@@ -646,6 +649,7 @@ async function bootstrap() {
     console.warn('[boot] 老内核探测失败，按新内核处理:', e)
   }
   installDesktopPrefsBridge()
+  initBossKey()
   createApp(App).use(createPinia()).use(router).mount('#app')
   // ★ 预热在 mount 之后、空闲时发起（≤1s）：既不抢首屏带宽，
   //   又把"首次进入点了没反应"的裸奔窗口从旧版 3~8s 收到 ~1s。
@@ -747,18 +751,21 @@ function startBackgroundJobs() {
     void startStateChannel()
   })
 
-  // 历史变更 → 防抖上传
+  // 历史变更 → 防抖上传（无痕播放期间不产生远程写入）
   window.addEventListener('meow:history-changed', () => {
+    if (isIncognito()) return
     scheduleUpload(base, 5000)
   })
 
   // 设置变更 → 防抖上传（只看同步开关，不看具体改了哪项）
   window.addEventListener('meow:prefs', () => {
+    if (isIncognito()) return
     scheduleUpload(base, 3000)
   })
 
   // 搜索关键词变更 → 防抖上传
   window.addEventListener('meow:search-history', () => {
+    if (isIncognito()) return
     scheduleUpload(base, 4000)
   })
 
@@ -766,14 +773,17 @@ function startBackgroundJobs() {
   // 标记只随快照走（dedupe 已把它纳入比较），不监听的话"只标片头"的
   // 用户永远等不到一次上传。
   window.addEventListener('meow:skipmarks-changed', () => {
+    if (isIncognito()) return
     scheduleUpload(base, 6000)
   })
 
   // 页面隐藏/关闭前把待发的推出去，避免丢掉最后一次观看
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushUpload(base)
+    if (document.visibilityState === 'hidden' && !isIncognito()) flushUpload(base)
   })
-  window.addEventListener('pagehide', () => flushUpload(base))
+  window.addEventListener('pagehide', () => {
+    if (!isIncognito()) flushUpload(base)
+  })
 
   // 停用同步时清掉待发队列
   window.addEventListener('meow:webdav', () => {
@@ -807,6 +817,7 @@ const FAV_CLEAR_REMOTE_MAX = 200
 async function pushFavoriteChange(change: FavoriteChange): Promise<void> {
   try {
     if (change.action === 'add' && change.item) {
+      if (isPrivate(change.item.site, change.item.vod_id)) return
       await addStateFavorite(change.item)
       return
     }
@@ -830,7 +841,7 @@ async function pushFavoriteChange(change: FavoriteChange): Promise<void> {
     if (change.action === 'restore') {
       // 还原备份是覆盖语义：后端那份必须整体重建，否则下次启动的并集合并
       // 会把刚被覆盖掉的旧收藏又拉回来，用户会以为还原没生效。
-      const wanted = listFavorites()
+      const wanted = listFavorites().filter((x) => !isPrivate(x.site, x.vod_id))
       const remote = await fetchStateFavorites()
       const keep = new Set(wanted.map((x) => `${x.site}|${x.vod_id}`))
       for (const x of remote) {
@@ -924,7 +935,8 @@ async function pushLocalPrefs(): Promise<void> {
  * 再点一下封面，最后那段进度就永远上不去。
  */
 function latestProgressItem() {
-  const list = listHistory()
+  // 私密历史/收藏不参与后端状态同步（只留本机）
+  const list = listHistory().filter((x) => !isPrivate(x.site, x.vod_id))
   if (!list.length) return undefined
   const head = list[0]
   if (Number(head?.pos) >= 0 && Number(head?.ep_at) > 0) return head
@@ -1052,6 +1064,7 @@ async function startStateChannel() {
   }
 
   window.addEventListener('meow:history-changed', () => {
+    if (isIncognito()) return
     // 8 秒防抖：暂停/拖动/切集会在几秒内连出多次事件，逐次 POST 没意义。
     // 比 WebDAV 的 5 秒长，是因为这条通道只推一条，代价在请求数而不是体积。
     clearTimeout(statePushTimer)
@@ -1060,13 +1073,14 @@ async function startStateChannel() {
 
   window.addEventListener('meow:prefs', () => {
     // 应用远端设置时也会派发这个事件，那不是用户改动，不能推回去
-    if (applyingRemotePrefs) return
+    if (applyingRemotePrefs || isIncognito()) return
     // 设置改动更零碎（拖滑块、切下拉），防抖比进度更长一些
     clearTimeout(prefsPushTimer)
     prefsPushTimer = window.setTimeout(() => void pushLocalPrefs(), 4000)
   })
 
   window.addEventListener('meow:favorites-changed', (ev) => {
+    if (isIncognito()) return
     const change = (ev as CustomEvent<FavoriteChange>).detail
     if (!change) return
     // 收藏是明确的一次操作（点一下按钮），不需要长防抖；1 秒只为合并连点
@@ -1075,12 +1089,13 @@ async function startStateChannel() {
   })
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
+    if (document.visibilityState === 'hidden' && !isIncognito()) {
       pushOnHide()
       flushPrefsOnHide()
     }
   })
   window.addEventListener('pagehide', () => {
+    if (isIncognito()) return
     pushOnHide()
     flushPrefsOnHide()
   })

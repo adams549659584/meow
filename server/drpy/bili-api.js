@@ -636,7 +636,51 @@ const pbpCache = new Map()
     for (const k of ['vod_year', 'vod_pubdate', 'vod_area', 'vod_actor', 'vod_director', 'vod_content', 'vod_score', 'vod_tag', 'vod_class']) {
       if (base[k] !== undefined && base[k] !== null && base[k] !== '') out[k] = String(base[k])
     }
+    // 多季关系只在源明确给出时透传（B 站 PGC 用官方 season.seasons）
+    if (base.vod_series && typeof base.vod_series === 'object') out.vod_series = base.vod_series
     return out
+  }
+
+  /** 官方 season.seasons → 统一 SeriesInfo；只保留能定位的条目，不猜标题 */
+  function pgcSeriesInfo(x) {
+    const cur = Number(x && x.season_id) || 0
+    const raw = Array.isArray(x && x.seasons) ? x.seasons : []
+    if (!cur || raw.length <= 1) return null
+    const list = []
+    let curNo = 0
+    for (const s of raw) {
+      if (!s || typeof s !== 'object') continue
+      const sid = Number(s.season_id) || 0
+      if (!sid) continue
+      const no = list.length + 1
+      if (sid === cur) curNo = no
+      list.push({
+        vod_id: 'ss' + sid,
+        title: cleanText(String(s.season_title || s.title || '').trim()) || ('第 ' + no + ' 季'),
+        season_no: no,
+      })
+    }
+    if (list.length <= 1 || !curNo) return null
+    return { series_id: String(cur), season_no: curNo, seasons: list }
+  }
+
+  const pgcSeriesCache = new Map()
+  function pgcSeries(epId) {
+    const key = 'ep' + String(epId || '')
+    if (!epId) return null
+    const hit = pgcSeriesCache.get(key)
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.value
+    try {
+      const j = requestApi('/pgc/view/web/season', { ep_id: epId }, { timeout: 3500 })
+      const x = j.result || j.data || {}
+      const value = pgcSeriesInfo(x)
+      pgcSeriesCache.set(key, { at: Date.now(), value })
+      if (pgcSeriesCache.size > 32) pgcSeriesCache.delete(pgcSeriesCache.keys().next().value)
+      return value
+    } catch (_) {
+      pgcSeriesCache.set(key, { at: Date.now(), value: null })
+      return null
+    }
   }
 
   function mapUgcItem(it, opts) {
@@ -1789,6 +1833,8 @@ const pbpCache = new Map()
     })
     vod.vod_play_from = isBangumi ? 'B站番剧' : 'B站影视'
     vod.vod_play_url = rows.join('#')
+    const series = pgcSeriesInfo(x)
+    if (series) vod.vod_series = series
     // 预告 / PV / 花絮（x.section）：作为额外线路挂在正片后面，DetailView 的线路签会自动出现
     const sections = Array.isArray(x.section) ? x.section : []
     const extraFrom = []
@@ -2230,6 +2276,10 @@ const pbpCache = new Map()
       }
     }
     const skipField = skips.length ? { skips } : {}
+    // PGC 多季关系：只给源官方返回的季列表；失败静默跳过，不影响播放
+    const seriesField = (ep.kind || p.kind) === 'pgc' && ep.ep && pgcSeries(ep.ep)
+      ? { series: pgcSeries(ep.ep) }
+      : {}
     if (entry.dash) {
       const vids = []
       const seen = new Set()
@@ -2282,7 +2332,7 @@ const pbpCache = new Map()
         danmaku: danmakuPath(ep),
         ...dimFields,
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
-      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField)
+      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField, seriesField)
     }
     if (entry.durl && (entry.durl.url || entry.durl.backup_url)) {
       const target = entry.durl.url || (Array.isArray(entry.durl.backup_url) ? entry.durl.backup_url[0] : '')
@@ -2297,7 +2347,7 @@ const pbpCache = new Map()
         qualities: [{ name: '默认画质', url }],
         danmaku: danmakuPath(ep),
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
-      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField)
+      }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField, seriesField)
     }
     throw new Error('B 站 playurl 没有返回可播放流（可能是大会员/地区/风控限制）')
   }
