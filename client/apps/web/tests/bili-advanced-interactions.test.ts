@@ -97,6 +97,11 @@ it('B 站播放页用官方高能进度曲线替换弹幕热力', () => {
     expect(PLAYER).toContain('if (isTvEnv() && props.externalOverlayOpen) return')
   })
 
+  it('B 站相关推荐/自动连播切视频用 replace，不向历史压新的播放页', () => {
+    expect(PLAY).toContain('window.location.replace(url)')
+    expect(PLAY).not.toContain('window.location.href = url')
+  })
+
   it('起播失败自动降档 + 设备编码过滤', () => {
     expect(PLAY).toContain('tryBiliAutoDowngrade')
     expect(PLAY).toContain('filterBiliQualities(raw, biliDeviceCodecCaps)')

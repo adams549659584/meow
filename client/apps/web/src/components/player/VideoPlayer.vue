@@ -214,6 +214,13 @@ const props = withDefaults(defineProps<{
   /** 后端 play 响应里的 format（如 application/dash+xml），用于选择 dash.js */
   playFormat?: string
   /**
+   * 源信息给出的视频方向（B 站播放流宽高 / 红果详情每集 vertical）。
+   *
+   * <p>只有明确 `portrait` 时才阻止移动端默认自动横屏；`landscape`/空都按
+   * 原来的默认横屏兜底，避免未知源或旧缓存改变既有行为。
+   */
+  orientationHint?: 'portrait' | 'landscape' | ''
+  /**
    * 真实总时长（秒）。只在「片库转码还没转完」时传：
    * 此时 HLS 清单只有已转出的分片，`video.duration` 只等于已转出时长
    * （12 秒），进度条总长会随转码一点点变长。传了它，进度条一次显示对的。
@@ -365,6 +372,14 @@ const props = withDefaults(defineProps<{
   //   不写这一行的话 `props.autoPlay !== false` 永远不成立（实测踩过）。
   { autoPlay: true, mutedFallback: false, noAudioCors: true },
 )
+
+/**
+ * 当前是否为「明确竖屏源」。
+ *
+ * <p>只在移动端自动横屏链路里豁免：正常横屏/未知源仍按原来的默认横屏；
+ * 竖屏视频不自动转横屏、不自动恢复横屏全屏，也不强制锁横屏。
+ */
+const isPortraitPlayback = computed(() => props.orientationHint === 'portrait')
 
 const emit = defineEmits<{
   (e: 'ended'): void
@@ -5226,6 +5241,7 @@ const portraitHint = ref(false)
 let portraitHintDismissed = false
 
 async function tryLandscape() {
+  if (isPortraitPlayback.value) return
   if (!isTouch.value) return
   /*
    * 原生壳：直接把 Activity 转横屏（2026-11-05 用户报「竖屏提示点着没反应」）。
@@ -5278,6 +5294,8 @@ async function enterFullscreenFromHint() {
 let rotatedByFs = false
 /** 进播放页时自动转的横屏（离开播放页时要还原，退出全屏不归它管） */
 let pageLandscape = false
+/** 相关推荐整页 replace 切下一个视频时，把横屏归属带到新文档，避免退出后卡横屏 */
+const CARRY_LANDSCAPE_KEY = 'meow.play.carryLandscape'
 
 function shellSetOrientation(mode: 'landscape' | 'portrait') {
   const b = (window as unknown as { meowTv?: { setOrientation?: (m: string) => void } }).meowTv
@@ -5290,8 +5308,18 @@ function shellSetOrientation(mode: 'landscape' | 'portrait') {
   if (ios && typeof ios.setOrientation === 'function') ios.setOrientation(mode)
 }
 
+/** 离开播放器时把自动/全屏转出来的横屏还原；宿主壳方向只在真的转过时才动 */
+function restorePlaybackShellOrientation() {
+  if (!rotatedByFs && !pageLandscape) return
+  rotatedByFs = false
+  pageLandscape = false
+  shellSetOrientation('portrait')
+}
+
 function syncShellOrientation(full: boolean) {
   if (full) {
+    // 竖屏源保持竖屏：即使手动全屏也只铺满，不锁横屏
+    if (isPortraitPlayback.value) return
     if (window.innerHeight > window.innerWidth) {
       rotatedByFs = true
       shellSetOrientation('landscape')
@@ -5333,7 +5361,8 @@ function checkOrientation() {
   const portrait = window.innerHeight > window.innerWidth
   // 真全屏时浏览器会自己处理方向，不用打扰；
   // 但伪全屏（iOS 常见）拿不到方向锁，竖屏铺满会留大黑边，这时仍要提示。
-  portraitHint.value = portrait && !portraitHintDismissed && (!document.fullscreenElement || pseudoFs.value)
+  portraitHint.value = portrait && !isPortraitPlayback.value && !portraitHintDismissed
+    && (!document.fullscreenElement || pseudoFs.value)
 }
 
 function dismissPortraitHint() {
@@ -6697,7 +6726,7 @@ async function enterPseudoFs() {
   window.scrollTo(0, 0)
   // 伪全屏拿不到方向锁（规范只允许真全屏锁），但部分 Android WebView 会放行，
   // 试一下没坏处；失败就靠下面的横屏提示引导用户自己转。
-  void lockLandscapeQuietly()
+  if (!isPortraitPlayback.value) void lockLandscapeQuietly()
   dm.value?.resize()
   checkOrientation()
 }
@@ -6769,7 +6798,7 @@ async function toggleFullscreen() {
   try {
     await el.requestFullscreen()
     // 只有进了全屏，规范才允许锁方向；失败也无所谓，用户自己转手机即可
-    void lockLandscapeQuietly()
+    if (!isPortraitPlayback.value) void lockLandscapeQuietly()
     syncShellOrientation(true)
     // 同上：全屏后立刻起计时，否则「点完全屏不动鼠标」控制栏永不消失
     wake()
@@ -6821,6 +6850,13 @@ let unmounting = false
 
 function rememberFsIntent(on: boolean) {
   try {
+    // 仅移动端触屏竖屏源：不保存/不恢复全屏意图，避免把「进页面」自动并成横屏全屏。
+    // PC/TV 横屏端的全屏意图跨集恢复保持原逻辑，不因源方向改变。
+    if (isPortraitPlayback.value && isTouch.value && isMobileForm()) {
+      localStorage.removeItem(FS_INTENT_KEY)
+      sessionStorage.removeItem(FS_INTENT_KEY)
+      return
+    }
     if (on) {
       /*
        * 移动端 → localStorage（带时间戳，供 App 被系统杀掉后恢复）；
@@ -6853,6 +6889,7 @@ function rememberFsIntent(on: boolean) {
  * 唯一代价是某些浏览器地址栏还在，但切集场景下这是唯一可行的做法。
  */
 async function restoreFsIntent() {
+  if (isPortraitPlayback.value && isTouch.value && isMobileForm()) return
   let want = false
   try {
     if (isMobileForm()) {
@@ -9700,6 +9737,38 @@ function checkVideoDrops() {
   }
 }
 
+/**
+ * 同一播放器跨集复用时，按新集的源方向同步一次。
+ *
+ * <p>竖屏：如果上一集是我们自动转出来的横屏，转回竖屏并清掉标记；
+ * 用户自己横拿设备的场景不强行扭回。横屏/未知源仍走原来的默认自动横屏。
+ */
+watch(isPortraitPlayback, (portrait) => {
+  if (portrait) {
+    portraitHint.value = false
+    if (pageLandscape || rotatedByFs) {
+      pageLandscape = false
+      rotatedByFs = false
+      shellSetOrientation('portrait')
+    } else if (pseudoFs.value && isTouch.value) {
+      // 从横屏全屏切到竖屏集：保持全屏但把壳方向归回竖屏
+      shellSetOrientation('portrait')
+    }
+    checkOrientation()
+    return
+  }
+  if (!isTouch.value) return
+  if (pseudoFs.value || document.fullscreenElement) {
+    syncShellOrientation(true)
+    checkOrientation()
+  } else {
+    void tryLandscape().then(() => {
+      checkOrientation()
+      window.setTimeout(checkOrientation, 600)
+    })
+  }
+})
+
 onMounted(() => {
   // 换集后恢复上一次的全屏状态（伪全屏，不需要用户手势）
   void restoreFsIntent()
@@ -10334,6 +10403,28 @@ onMounted(() => {
   // 单靠上面的 visibilitychange 不会触发。Rust 隐藏窗口前会 eval 这个钩子。
   ;(window as unknown as { __meowPauseMedia?: () => void }).__meowPauseMedia = pauseMediaOnHide
   // 触屏设备进播放页先尝试横屏；不支持就显示竖屏提示
+  // 竖屏源例外：手机形态若当前恰好是横屏，直接归回竖屏（真电视横屏不强行扭竖）
+  let carriedLandscape = false
+  try {
+    carriedLandscape = sessionStorage.getItem(CARRY_LANDSCAPE_KEY) === '1'
+    if (carriedLandscape) sessionStorage.removeItem(CARRY_LANDSCAPE_KEY)
+  } catch {
+    /* 隐私模式忽略 */
+  }
+  if (
+    carriedLandscape &&
+    !isPortraitPlayback.value &&
+    isTouch.value &&
+    isMobileForm() &&
+    isLandscapeViewport()
+  ) {
+    // 相关推荐从横屏视频整页 replace 过来：方向仍是横屏，要继承「自动横屏」归属，
+    // 否则新文档里 pageLandscape=false，下次退出播放页就不会还原竖屏。
+    pageLandscape = true
+  }
+  if (isPortraitPlayback.value && isTouch.value && isMobileForm() && isLandscapeViewport()) {
+    shellSetOrientation('portrait')
+  }
   void tryLandscape().then(() => {
     checkOrientation()
     // 锁横屏成功后方向已变，再确认一次提示状态
@@ -10401,11 +10492,7 @@ onBeforeUnmount(() => {
    * 换集时本组件也会卸载重建，但那是同一个播放页、马上会再转一次横屏，
    * 所以先还原再转一次没有副作用（间隔极短，肉眼不可见）。
    */
-  if (rotatedByFs || pageLandscape) {
-    rotatedByFs = false
-    pageLandscape = false
-    shellSetOrientation('portrait')
-  }
+  if (rotatedByFs || pageLandscape) restorePlaybackShellOrientation()
   // 卸载前补一次（切集时 App.vue 会重建整页，这是最后一次机会）
   flushProgress(true)
   clearStartupWatchdog()
@@ -10570,6 +10657,23 @@ onBeforeUnmount(() => {
 
 function onPageHide() {
   flushProgress(true)
+  /*
+   * 跨文档返回（B 站相关推荐整页重载后再返回详情）不会触发 Vue onBeforeUnmount，
+   * 不在这里补还原的话详情页会一直停在横屏。
+   * 相关推荐切下一个视频本身也是整页 replace，但目标仍是播放页，由新页面
+   * 按源方向重新接管，跳过还原可避免先转竖屏再转回横屏闪一下。
+   */
+  if ((window as unknown as { __meowBiliRelatedNav?: boolean }).__meowBiliRelatedNav) {
+    if (rotatedByFs || pageLandscape) {
+      try {
+        sessionStorage.setItem(CARRY_LANDSCAPE_KEY, '1')
+      } catch {
+        restorePlaybackShellOrientation()
+      }
+    }
+    return
+  }
+  restorePlaybackShellOrientation()
 }
 
 /**
@@ -10908,6 +11012,7 @@ function onVisibilityChange() {
  */
 function reapplyMobileOrientation() {
   if (!isIosShell() || isTvShell()) return
+  if (isPortraitPlayback.value) return
   // 已经是横屏就不用补
   if (isLandscapeViewport()) return
   if (!(pseudoFs.value || pageLandscape || rotatedByFs)) return

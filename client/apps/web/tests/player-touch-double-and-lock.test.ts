@@ -31,9 +31,9 @@ vi.hoisted(() => {
 import VideoPlayer from '../src/components/player/VideoPlayer.vue'
 import { __resetPrefsCache } from '../src/stores/prefs'
 
-function mountPlayer() {
+function mountPlayer(extraProps: Record<string, unknown> = {}) {
   return mount(VideoPlayer, {
-    props: { src: '' },
+    props: { src: '', ...extraProps },
     attachTo: document.body,
   })
 }
@@ -302,6 +302,96 @@ describe('iOS 壳：自动横屏与全屏按钮同一套语义', () => {
     await w.vm.$nextTick()
 
     expect(calls, '退出全屏必须让壳转回竖屏，否则看起来没反应').toEqual(['portrait'])
+    w.unmount()
+  })
+})
+
+describe('移动端竖屏源：保持竖屏，不自动转横屏', () => {
+  type OrientationBridge = { meowTv?: unknown; meowIos?: unknown }
+  const win = window as unknown as OrientationBridge
+
+  afterEach(() => {
+    setViewport(1024, 768)
+    document.documentElement.removeAttribute('data-shell')
+    document.documentElement.removeAttribute('data-tv')
+    delete win.meowTv
+    delete win.meowIos
+  })
+
+  it('红果/B站竖屏源：触屏竖屏进入不调用横屏锁，也不恢复上次全屏意图', async () => {
+    setViewport(390, 844)
+    localStorage.setItem('meow.play.fsIntent', String(Date.now()))
+    const calls: string[] = []
+    win.meowTv = { setOrientation: (m: string) => calls.push(m) }
+    const w = mountPlayer({ orientationHint: 'portrait' })
+    await w.vm.$nextTick()
+    await sleep(20)
+
+    expect(calls, '竖屏源不应自动锁横屏').not.toContain('landscape')
+    expect(w.find('.meow-player-root').classes(), '竖屏源不应自动恢复伪全屏').not.toContain('z-[100]')
+    w.unmount()
+  })
+
+  it('横屏/未知源兜底：触屏竖屏进入仍自动横屏', async () => {
+    setViewport(390, 844)
+    const calls: string[] = []
+    win.meowTv = { setOrientation: (m: string) => calls.push(m) }
+    for (const hint of ['', 'landscape']) {
+      calls.length = 0
+      const w = mountPlayer({ orientationHint: hint })
+      await w.vm.$nextTick()
+      await sleep(20)
+      expect(calls, `hint=${hint || 'unknown'} 仍应默认横屏`).toContain('landscape')
+      w.unmount()
+    }
+  })
+
+  it('竖屏源手动全屏也不锁横屏（iOS 壳只铺满保竖屏）', async () => {
+    document.documentElement.dataset.shell = 'ios'
+    setViewport(390, 844)
+    const calls: string[] = []
+    win.meowIos = { setOrientation: (m: string) => calls.push(m) }
+    const w = mountPlayer({ orientationHint: 'portrait' })
+    await w.vm.$nextTick()
+    const btn = w.findAll('button').find((b) => b.attributes('aria-label') === '全屏')
+    expect(btn).toBeTruthy()
+    await btn!.trigger('click')
+    await w.vm.$nextTick()
+    await sleep(20)
+    expect(calls, '竖屏源全屏不应锁横屏').not.toContain('landscape')
+    expect(w.findAll('button').some((b) => b.attributes('aria-label') === '退出全屏')).toBe(true)
+    w.unmount()
+  })
+
+  it('PC/TV 横屏端：竖屏源仍沿用原全屏意图跨集恢复', async () => {
+    setViewport(1024, 768)
+    sessionStorage.clear()
+    sessionStorage.setItem('meow.play.fsIntent', '1')
+    const w = mountPlayer({ orientationHint: 'portrait' })
+    await w.vm.$nextTick()
+    await sleep(20)
+    expect(w.find('.meow-player-root').classes(), 'PC/TV 全屏意图不应被竖屏方向吞掉').toContain('z-[100]')
+    w.unmount()
+    sessionStorage.clear()
+  })
+
+  it('同一播放器切集：横屏集转竖屏集归回竖屏，竖屏集切横屏集恢复默认横屏', async () => {
+    setViewport(390, 844)
+    const calls: string[] = []
+    win.meowTv = { setOrientation: (m: string) => calls.push(m) }
+    const w = mountPlayer({ orientationHint: 'landscape' })
+    await w.vm.$nextTick()
+    await sleep(20)
+    expect(calls).toContain('landscape')
+    calls.length = 0
+    await w.setProps({ orientationHint: 'portrait' })
+    await w.vm.$nextTick()
+    expect(calls, '切到竖屏集应归回竖屏').toContain('portrait')
+    calls.length = 0
+    await w.setProps({ orientationHint: 'landscape' })
+    await w.vm.$nextTick()
+    await sleep(20)
+    expect(calls, '切回横屏集仍走默认横屏').toContain('landscape')
     w.unmount()
   })
 })

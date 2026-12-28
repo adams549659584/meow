@@ -454,6 +454,13 @@ function parseEpisodeDetail(sid, vd) {
     row.vid = v === null || v === undefined ? '' : String(v);
     row.title = title.length > 30 ? title.substring(0, 30) : title;
     row.duration = num(e, 'duration');
+    /*
+     * 每集竖屏标记（2026-12-28）：详情原始 video_list[].vertical 是上游
+     * 给的布尔值（竖屏 true / 横屏 false）。之前这里没映射，播放页只能
+     * 按默认横屏处理，竖屏短剧会被强行转横屏。
+     */
+    const vertical = Json.optBool(e.vertical, null);
+    if (vertical !== null) row.vertical = vertical;
     let cover = str(e, 'episode_cover');
     if (cover === '') cover = str(e, 'cover');
     row.cover = cover;
