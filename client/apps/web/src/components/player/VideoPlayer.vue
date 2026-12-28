@@ -8496,6 +8496,60 @@ function focusFirstCtrlButton() {
   //   MutationObserver 的宽限期，已在 tv-nav.js 里修掉。
 }
 
+/**
+ * TV：上键唤出控制栏后，把焦点落到顶栏优先入口。
+ *
+ * 顺序：左上角弹幕失败/空态操作（立即重试/重试/搜索弹幕）→ 右上角投屏按钮；
+ * 都没有时退回底栏第一个按钮，保证控制栏唤出后仍有可用焦点。
+ */
+function focusTopCtrlButton() {
+  if (!isTvEnv()) return
+  const aeInput = document.activeElement as HTMLElement | null
+  if (aeInput && (aeInput.tagName === 'INPUT' || aeInput.tagName === 'TEXTAREA')) return
+  const allScopes = Array.prototype.slice.call(
+    document.querySelectorAll('[data-tv-scope]'),
+  ) as HTMLElement[]
+  const panels = allScopes.filter((el) => el.getAttribute('data-tv-scope') !== 'ctrl')
+  if (panels.length) {
+    const cur = document.querySelector('.meow-tv-focus')
+    if (cur && panels[panels.length - 1].contains(cur)) return
+    focusInPanel(showMore.value ? 'more' : showEpPanel.value ? 'ep'
+      : showLinePanel.value ? 'line' : showDmPanel.value ? 'dm'
+        : showHelp.value ? 'help' : 'more')
+    return
+  }
+  const top = document.querySelector<HTMLElement>('[data-tv-topbar]')
+  if (!top) {
+    focusFirstCtrlButton()
+    return
+  }
+  const pick = (sel: string): HTMLElement | null => {
+    const list = top.querySelectorAll<HTMLElement>(sel)
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i]
+      const r = el.getBoundingClientRect()
+      if (r.width < 2 || r.height < 2) continue
+      const st = getComputedStyle(el)
+      if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue
+      return el
+    }
+    return null
+  }
+  const target = pick('[data-tv-dm-action]') || pick('[data-tv-cast]')
+    || pick('button,[tabindex]:not([tabindex="-1"])')
+  if (!target) {
+    focusFirstCtrlButton()
+    return
+  }
+  clearTvFocus()
+  target.classList.add('meow-tv-focus')
+  try {
+    target.focus({ preventScroll: true })
+  } catch {
+    /* 老内核不支持 focus 选项，忽略 */
+  }
+}
+
 /** 输入框 / 文本域里按键不应触发播放器快捷键 */
 function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null
@@ -8705,20 +8759,16 @@ function onKey(e: KeyboardEvent) {
       }
       break
     case 'ArrowUp':
-      // TV：上键 = 静音开关（2026-11-03 用户定）。遥控器自带独立音量键，
-      // 页面再调音量会和系统音量叠加；而「静音」遥控器上没有，是最常缺的那个。
+      // TV：上键 = 唤出控制栏并优先聚焦顶栏入口（弹幕重试/搜索 → 投屏），
+      // 不再抢占静音；静音仍由底栏静音按钮 / 遥控器系统音量负责。
       // PC/Web：保留原有调音量（键盘用户没有独立音量键）。
       e.preventDefault()
       if (isTvEnv()) {
-        /*
-         * ★ 必须走 toggleMute()，不能直接翻元素 muted（2026-12-10）：
-         *   有系统音量桥时静音由系统音量 0 表达，元素 muted 是"粘住"的；
-         *   而且切集/换源会用 applyElementVolume 把元素 muted 归 false ——
-         *   直接翻元素的话，上键静音后一切集声音就自己回来了。
-         *   toggleMute 与底栏静音按钮同一个入口，两种静音语义不再打架。
-         */
-        toggleMute()
-        flashMarks(muted.value ? '已静音' : '已取消静音')
+        tvCancelSeek()
+        wake()
+        nextTick(() => {
+          window.setTimeout(focusTopCtrlButton, 60)
+        })
         break
       }
       v.volume = Math.min(1, v.volume + 0.1)
@@ -11327,6 +11377,7 @@ defineExpose({
 
     <!-- 顶部标题栏 -->
     <div
+      data-tv-topbar
       class="meow-ctrl-bar meow-ctrl-mask-top absolute inset-x-0 top-0 z-30 flex items-center gap-3 pb-10 pr-4 pt-3 sm:pr-5 sm:pt-4"
       :class="[
         showCtrl ? 'opacity-100' : 'pointer-events-none invisible opacity-0',
@@ -11368,10 +11419,12 @@ defineExpose({
           <template v-if="dmEmpty && !dmLoading">
             <span class="text-amber-400/90">弹幕加载失败，30 秒后自动重试</span>
             <button
+              data-tv-dm-action
               class="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-ink-2 transition hover:bg-white/20"
               @click.stop="retryDanmakuNow()"
             >立即重试</button>
             <button
+              data-tv-dm-action
               class="rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-ink-2 transition hover:bg-white/16"
               @click.stop="openDmSearchFromNotice()"
             >搜索弹幕</button>
@@ -11382,10 +11435,12 @@ defineExpose({
             </span>
             <button
               v-if="dmEmptyKind === 'failed'"
+              data-tv-dm-action
               class="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-ink-2 transition hover:bg-white/20"
               @click.stop="retryDanmakuNow()"
             >重试</button>
             <button
+              data-tv-dm-action
               class="rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-ink-2 transition hover:bg-white/16"
               @click.stop="openDmSearchFromNotice()"
             >搜索弹幕</button>
@@ -11402,6 +11457,7 @@ defineExpose({
              按了只弹"不能投屏"的按钮上，和当年返回键的坑一模一样。 -->
       <button
         v-if="canCast"
+        data-tv-cast
         class="relative grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 transition hover:bg-white/20"
         :class="casting ? 'text-accent' : ''"
         :aria-label="casting ? '正在投屏' : '投屏'"
@@ -12450,7 +12506,7 @@ defineExpose({
       <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5 text-xs">
         <dt class="kbd">空格 / K</dt><dd>播放 / 暂停</dd>
         <dt class="kbd">← →</dt><dd>快退 / 快进 5 秒，连按 10 / 15 / 20 秒（按住 = 2 倍速扫动）</dd>
-        <dt class="kbd">↑ ↓</dt><dd>电脑：音量 ±10%；电视：↑ 静音切换、↓ 唤出控制栏</dd>
+        <dt class="kbd">↑ ↓</dt><dd>电脑：音量 ±10%；电视：↑ 打开顶栏（优先弹幕重试/投屏）、↓ 唤出底栏</dd>
         <dt class="kbd">F</dt><dd>全屏 / 退出全屏</dd>
         <dt class="kbd">M</dt><dd>静音切换</dd>
         <dt class="kbd">? 或 /</dt><dd>显示本说明</dd>
@@ -12462,7 +12518,7 @@ defineExpose({
         <dt class="kbd">左右竖滑</dt><dd>左三分之一调亮度、右三分之一调音量（触屏）</dd>
       </dl>
       <p class="mt-2.5 text-[11px] leading-relaxed text-ink-3">
-        电视遥控器：确认键播放 / 暂停，上键静音，下键唤出控制栏，左右键快退 / 快进，
+        电视遥控器：确认键播放 / 暂停，上键打开顶栏并优先聚焦弹幕重试/投屏，下键唤出底栏，左右键快退 / 快进，
         返回键先关面板、再收控制栏、最后退出本集。音量用遥控器自带的音量键（走系统）。
       </p>
     </div>

@@ -61,7 +61,12 @@ public final class UrlSafety {
         java.util.List<String> out = new java.util.ArrayList<>();
         String[] parts = schemeAndHost(url);
         if (parts == null) return out;
-        if (!safeDnsEnabled()) return out;
+        /*
+         * 出站代理启用时必须让位：openAgainst 直连的是 DoH 指出的 IP，会绕过
+         * 用户配置的代理（与 openStream 的规则保持一致）。图片代理原先漏了这层
+         * 判断，开启代理 + safeDns 的用户会出现“API 能通、海报全裂”。
+         */
+        if (!safeDnsEnabled() || Outbound.enabled()) return out;
         for (String ip : Doh.candidates(parts[1], provider())) {
             try {
                 InetAddress a = InetAddress.getByName(ip);

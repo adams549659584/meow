@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import {
   clearFavorites,
   listFavorites,
+  refreshFavoritePoster,
   refreshFavoriteRemarks,
   removeFavorite,
   type FavoriteItem,
@@ -13,6 +14,7 @@ import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { confirmDialog } from '@/composables/useConfirm'
 import { isScoreRemarks } from '@/utils/remarks'
 import { fetchDetail } from '@/api'
+import { forcePosterFill, requestPosterFill } from '@/utils/posterBackfill'
 import { registerTvMenuHandler } from '@/stores/tvMenu'
 import {
   isUpdated,
@@ -62,6 +64,46 @@ const selectMode = ref(false)
 const selected = ref<Set<string>>(new Set())
 
 const favKey = (it: FavoriteItem) => `${it.site}|${it.vod_id}`
+
+const FAV_AUTO_BACKFILL_LIMIT = 24
+
+/** 回源一条收藏的封面并写回本地；已有封面/假站点跳过。走共享队列（并发 2 / 间隔 220ms）。 */
+async function fillOneFavoriteCover(it: FavoriteItem, force = false): Promise<boolean> {
+  if (!it.site || !it.vod_id || it.site.startsWith('__')) return false
+  try {
+    const pic = force
+      ? await forcePosterFill(it.site, it.vod_id)
+      : await requestPosterFill(it.site, it.vod_id)
+    if (!pic) return false
+    refreshFavoritePoster(it.site, it.vod_id, pic)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 进入收藏页时给缺封面的条目自动回补（限前 24 条，实际请求由共享队列限并发/间隔）。 */
+async function fillMissingFavoritePosters(): Promise<void> {
+  const todo = items.value
+    .filter((it) => !String(it.vod_pic || '').trim() && it.site && it.vod_id && !it.site.startsWith('__'))
+    .slice(0, FAV_AUTO_BACKFILL_LIMIT)
+  if (!todo.length) return
+  const results = await Promise.all(todo.map((it) => fillOneFavoriteCover(it)))
+  if (results.some(Boolean)) items.value = listFavorites()
+}
+
+/** 用户点“点击刷新 / 刷新海报”：重新回源 detail，拿到新封面写回本地收藏。 */
+async function refreshFavoriteCover(it: FavoriteItem, done?: () => void): Promise<void> {
+  if (!it.site || !it.vod_id || it.site.startsWith('__')) {
+    done?.()
+    return
+  }
+  try {
+    if (await fillOneFavoriteCover(it, true)) items.value = listFavorites()
+  } finally {
+    done?.()
+  }
+}
 
 const sortedItems = computed(() => {
   const arr = [...items.value]
@@ -346,6 +388,8 @@ function forgetUpdate(site: string, vodId: string) {
 /** 远端收藏晚到 → 刷新（冷启动竞态，与历史页同因；见 history.ts 的同类注释） */
 function onRemoteSynced() {
   items.value = listFavorites()
+  // 跨端同步晚到的收藏也可能缺封面；进入页时列表还是空的，这里补触发一次
+  void fillMissingFavoritePosters()
 }
 
 async function clearAll() {
@@ -366,6 +410,10 @@ async function clearAll() {
  * 用属性比"遍历 items 比对下标"稳（列表会因取消收藏而收缩）。
  */
 let offMenu: (() => void) | undefined
+onMounted(() => {
+  // 缺封面的收藏进入页面时自动回补一次（限量、并发 2），不必再手动逐张刷新
+  void fillMissingFavoritePosters()
+})
 onMounted(() => {
   offMenu = registerTvMenuHandler((focused) => {
     const li = focused?.closest?.('[data-fav-key]') as HTMLElement | null
@@ -519,17 +567,19 @@ onBeforeUnmount(() => {
         v-for="it in sortedItems"
         :key="`${it.site}|${it.vod_id}`"
         :data-fav-key="`${it.site}|${it.vod_id}`"
-        class="group cursor-pointer rounded-lg"
-        tabindex="0"
-        role="button"
+        data-poster-card
+        class="group relative cursor-pointer rounded-lg"
         :aria-label="it.vod_name"
         @click="selectMode ? toggleSelect(it) : open(it)"
       >
+        <div class="pointer-events-none relative z-10">
         <div class="relative overflow-hidden rounded-lg bg-elevated aspect-[2/3]">
           <PosterImage
             :src="it.vod_pic || ''"
             :alt="it.vod_name"
+            :can-refresh="!!it.site && !it.site.startsWith('__')"
             img-class="zoom-media"
+            @refresh="refreshFavoriteCover(it, $event)"
           />
           <div
             class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent zoom-fade"
@@ -562,7 +612,7 @@ onBeforeUnmount(() => {
           </span>
           <button
             v-if="!selectMode"
-            class="absolute right-1.5 top-1.5 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white/80 opacity-0 transition hover:bg-hot/80 hover:text-on-hot group-hover:opacity-100 max-sm:h-10 max-sm:w-10 max-sm:bg-black/55 max-sm:opacity-100"
+            class="pointer-events-auto absolute right-1.5 top-1.5 z-20 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white/80 opacity-0 transition hover:bg-hot/80 hover:text-on-hot group-hover:opacity-100 max-sm:h-10 max-sm:w-10 max-sm:bg-black/55 max-sm:opacity-100"
             title="取消收藏"
             @click="drop(it, $event)"
           >
@@ -600,6 +650,14 @@ onBeforeUnmount(() => {
         >
           {{ siteNameOf(it.site, it.siteName) }}<template v-if="it.at"> · {{ fmtAgo(it.at) }}</template>
         </p>
+        </div>
+        <button
+          type="button"
+          data-poster-card-action
+          class="absolute inset-0 z-0 rounded-lg outline-none"
+          :aria-label="it.vod_name"
+          @click.stop="selectMode ? toggleSelect(it) : open(it)"
+        ></button>
       </li>
     </ul>
 

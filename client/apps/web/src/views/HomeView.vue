@@ -1967,6 +1967,7 @@ watch(
       <div
         v-if="online && heroEnabled && resume"
         data-tv-col="hero"
+        data-poster-card
         class="hero-card hero-card--bleed group relative -mx-6 -mt-4 mb-5 overflow-hidden max-sm:-mx-3 max-sm:-mt-2"
         :class="{ 'hero-card--snapshot': !!resumeSnapshot }"
       >
@@ -1979,15 +1980,27 @@ watch(
         />
         <div class="hero-scrim pointer-events-none absolute inset-0" />
         <div class="hero-body relative flex items-center gap-4 p-4 sm:gap-6 sm:p-5">
-          <button
-            type="button"
-            data-tv-skip
-            class="hero-poster aspect-[2/3] w-20 shrink-0 overflow-hidden rounded-lg sm:w-28"
-            :aria-label="`继续观看 ${resume.vod_name}`"
-            @click="openResume"
+          <div
+            class="hero-poster relative aspect-[2/3] w-20 shrink-0 overflow-hidden rounded-lg sm:w-28"
           >
-            <PosterImage :src="resumePic" :alt="resume.vod_name" priority />
-          </button>
+            <div class="pointer-events-none relative z-10 h-full w-full">
+              <PosterImage
+                :src="resumePic"
+                :alt="resume.vod_name"
+                :site="resume.site"
+                :vod-id="resume.vod_id"
+                priority
+              />
+            </div>
+            <button
+              type="button"
+              data-tv-skip
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="`继续观看 ${resume.vod_name}`"
+              @click.stop="openResume"
+            ></button>
+          </div>
           <div class="hero-info relative min-w-0 flex-1 lg:max-w-[30rem]">
             <!-- 评分放左栏右上角（用户指定位置）：只有 detail 带分才显示 -->
             <div

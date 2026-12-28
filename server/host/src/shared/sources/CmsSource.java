@@ -444,6 +444,16 @@ public final class CmsSource {
         return res.toString();
     }
 
+    /** 采集站搜索 brief 的封面字段兜底（部分站点只给缩略图/轮播图字段）。 */
+    private static String firstPic(JSONObject v) {
+        for (String k : new String[]{"vod_pic", "vod_pic_thumb", "vod_pic_slide", "pic", "cover"}) {
+            String p = v.optString(k, "").trim();
+            if (p.isEmpty() || "null".equalsIgnoreCase(p) || "undefined".equalsIgnoreCase(p)) continue;
+            return p;
+        }
+        return "";
+    }
+
     private static JSONObject toItem(JSONObject v) throws Exception {
         String id = v.optString("vod_id", "").trim();
         String name = v.optString("vod_name", "").trim();
@@ -452,7 +462,7 @@ public final class CmsSource {
         JSONObject o = new JSONObject();
         o.put("vod_id", id);
         o.put("vod_name", name);
-        String pic = v.optString("vod_pic", "");
+        String pic = firstPic(v);
         if (!pic.isEmpty()) o.put("vod_pic", pic);
         String remarks = v.optString("vod_remarks", "");
         if (!remarks.isEmpty()) o.put("vod_remarks", remarks);
@@ -473,7 +483,8 @@ public final class CmsSource {
         JSONObject o = new JSONObject();
         o.put("vod_id", v.optString("vod_id", ""));
         o.put("vod_name", v.optString("vod_name", ""));
-        copy(v, o, "vod_pic");
+        String pic = firstPic(v);
+        if (!pic.isEmpty()) o.put("vod_pic", pic);
         copy(v, o, "vod_content");
         copy(v, o, "vod_blurb");
         copy(v, o, "vod_year");

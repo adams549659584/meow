@@ -539,23 +539,32 @@ watch([site, mid], () => {
 
       <template v-else>
         <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          <button
+          <div
             v-for="v in list"
             :key="v.vod_id"
-            type="button"
-            class="group min-w-0 rounded-lg text-left"
+            data-poster-card
+            class="group relative min-w-0 rounded-lg text-left"
             @click="openDetail(v)"
           >
-            <div class="aspect-video overflow-hidden rounded-lg bg-field">
-              <PosterImage :src="v.vod_pic" :alt="v.vod_name" />
+            <div class="pointer-events-none relative z-10">
+              <div class="aspect-video overflow-hidden rounded-lg bg-field">
+                <PosterImage :src="v.vod_pic" :alt="v.vod_name" :site="site" :vod-id="v.vod_id" />
+              </div>
+              <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+                {{ v.vod_name }}
+              </div>
+              <div class="mt-1 truncate text-[11px] text-ink-3">
+                {{ v.vod_remarks }}
+              </div>
             </div>
-            <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
-              {{ v.vod_name }}
-            </div>
-            <div class="mt-1 truncate text-[11px] text-ink-3">
-              {{ v.vod_remarks }}
-            </div>
-          </button>
+            <button
+              type="button"
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="v.vod_name"
+              @click.stop="openDetail(v)"
+            ></button>
+          </div>
         </div>
         <div class="mt-4 flex items-center justify-center gap-2">
           <button
@@ -611,23 +620,32 @@ watch([site, mid], () => {
       </div>
       <template v-else>
         <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          <button
+          <div
             v-for="v in dynList"
             :key="v.vod_id"
-            type="button"
-            class="group min-w-0 rounded-lg text-left"
+            data-poster-card
+            class="group relative min-w-0 rounded-lg text-left"
             @click="openDetail(v)"
           >
-            <div class="aspect-video overflow-hidden rounded-lg bg-field">
-              <PosterImage :src="v.vod_pic" :alt="v.vod_name" />
+            <div class="pointer-events-none relative z-10">
+              <div class="aspect-video overflow-hidden rounded-lg bg-field">
+                <PosterImage :src="v.vod_pic" :alt="v.vod_name" :site="site" :vod-id="v.vod_id" />
+              </div>
+              <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+                {{ v.vod_name }}
+              </div>
+              <div class="mt-1 truncate text-[11px] text-ink-3">
+                {{ v.vod_remarks || v.vod_tag }}
+              </div>
             </div>
-            <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
-              {{ v.vod_name }}
-            </div>
-            <div class="mt-1 truncate text-[11px] text-ink-3">
-              {{ v.vod_remarks || v.vod_tag }}
-            </div>
-          </button>
+            <button
+              type="button"
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="v.vod_name"
+              @click.stop="openDetail(v)"
+            ></button>
+          </div>
         </div>
         <div class="mt-4 flex items-center justify-center gap-2">
           <button
@@ -671,21 +689,30 @@ watch([site, mid], () => {
           {{ selectedCol.desc }}
         </p>
         <div v-if="selectedCol.list.length" class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          <button
+          <div
             v-for="v in selectedCol.list"
             :key="v.vod_id"
-            type="button"
-            class="group min-w-0 rounded-lg text-left"
+            data-poster-card
+            class="group relative min-w-0 rounded-lg text-left"
             @click="openDetail(v)"
           >
-            <div class="aspect-video overflow-hidden rounded-lg bg-field">
-              <PosterImage :src="v.vod_pic" :alt="v.vod_name" />
+            <div class="pointer-events-none relative z-10">
+              <div class="aspect-video overflow-hidden rounded-lg bg-field">
+                <PosterImage :src="v.vod_pic" :alt="v.vod_name" :site="site" :vod-id="v.vod_id" />
+              </div>
+              <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+                {{ v.vod_name }}
+              </div>
+              <div class="mt-1 truncate text-[11px] text-ink-3">{{ v.vod_remarks }}</div>
             </div>
-            <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
-              {{ v.vod_name }}
-            </div>
-            <div class="mt-1 truncate text-[11px] text-ink-3">{{ v.vod_remarks }}</div>
-          </button>
+            <button
+              type="button"
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="v.vod_name"
+              @click.stop="openDetail(v)"
+            ></button>
+          </div>
         </div>
         <div v-else class="mt-3 rounded-xl border border-line bg-card/70 px-4 py-8 text-center text-xs text-ink-3">
           该{{ selectedCol.kind || '合集' }}暂无视频
@@ -721,27 +748,36 @@ watch([site, mid], () => {
         </div>
         <template v-else>
           <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            <button
+            <div
               v-for="c in colList"
               :key="c.id + '|' + c.name"
-              type="button"
-              class="group min-w-0 rounded-lg text-left"
+              data-poster-card
+              class="group relative min-w-0 rounded-lg text-left"
               @click="openCollection(c)"
             >
-              <div class="relative aspect-video overflow-hidden rounded-lg bg-field">
-                <PosterImage :src="c.cover" :alt="c.name" />
-                <span class="absolute left-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white">
-                  {{ c.kind || '合集' }}
-                </span>
-                <span class="absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white">
-                  {{ c.total || c.list.length }} 集
-                </span>
+              <div class="pointer-events-none relative z-10">
+                <div class="relative aspect-video overflow-hidden rounded-lg bg-field">
+                  <PosterImage :src="c.cover" :alt="c.name" />
+                  <span class="absolute left-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white">
+                    {{ c.kind || '合集' }}
+                  </span>
+                  <span class="absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white">
+                    {{ c.total || c.list.length }} 集
+                  </span>
+                </div>
+                <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+                  {{ c.name }}
+                </div>
+                <div v-if="c.desc" class="mt-1 line-clamp-1 text-[11px] text-ink-3">{{ c.desc }}</div>
               </div>
-              <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
-                {{ c.name }}
-              </div>
-              <div v-if="c.desc" class="mt-1 line-clamp-1 text-[11px] text-ink-3">{{ c.desc }}</div>
-            </button>
+              <button
+                type="button"
+                data-poster-card-action
+                class="absolute inset-0 z-0 rounded-lg outline-none"
+                :aria-label="c.name"
+                @click.stop="openCollection(c)"
+              ></button>
+            </div>
           </div>
           <div class="mt-4 flex items-center justify-center gap-2">
             <button

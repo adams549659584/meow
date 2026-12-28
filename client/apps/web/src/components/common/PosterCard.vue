@@ -6,8 +6,29 @@ import type { VodItem } from '@/api/types'
 import PosterImage from './PosterImage.vue'
 import { posterBadges } from '@/utils/remarks'
 
-const props = defineProps<{ item: VodItem; site: string; /** 首屏卡：海报 eager 加载 */ priority?: boolean; /** 提前 eager 加载（B 站小封面） */ eager?: boolean }>()
-const emit = defineEmits<{ (e: 'open', item: VodItem): void }>()
+const props = withDefaults(defineProps<{
+  item: VodItem
+  site: string
+  /** 首屏卡：海报 eager 加载 */
+  priority?: boolean
+  /** 提前 eager 加载（B 站小封面） */
+  eager?: boolean
+  /** 海报 src 为空时是否允许点击/遥控刷新（父组件已接 refresh 时使用） */
+  canRefresh?: boolean
+  /**
+   * 是否让 PosterImage 自带 detail 缺图回补/刷新（默认 true）。
+   * 搜索单站页已有自己的回补与会话快照，传 false 沿用父组件逻辑。
+   */
+  autoBackfill?: boolean
+}>(), {
+  priority: false,
+  eager: false,
+  canRefresh: false,
+  // ★ 必须显式默认 true：Vue 对未传的 Boolean prop 会转成 false，
+  //   否则 props.autoBackfill !== false 恒为 false，首页/分类/空间回补全部失效。
+  autoBackfill: true,
+})
+const emit = defineEmits<{ (e: 'open', item: VodItem): void; (e: 'refresh', done?: () => void): void }>()
 const router = useRouter()
 
 /** 评分（右上）与集数（左下）分开：豆瓣剧集两者都有时同时显示 */
@@ -24,9 +45,16 @@ const metaText = computed(() =>
 const isBiliItem = computed(() => !!(props.item.bili_mid || props.item.bili_face))
 const biliAuthor = computed(() => String(props.item.vod_actor || '').trim())
 const avatarFailed = ref(false)
+const posterFailed = ref(false)
+const autoBackfill = computed(() => props.autoBackfill !== false)
+const posterSite = computed(() => (autoBackfill.value ? props.site : undefined))
+const posterVodId = computed(() => (autoBackfill.value ? String(props.item.vod_id || '') : undefined))
 watch(
   () => props.item.vod_id,
-  () => { avatarFailed.value = false },
+  () => {
+    avatarFailed.value = false
+    posterFailed.value = false
+  },
 )
 
 function open() {
@@ -50,73 +78,105 @@ function open() {
     tv-nav 的焦点环是 button 上的 box-shadow，会跟随该元素的 border-radius；
     原来圆角只加在内层 div 上，按钮是直角的，于是环也是直角 ——
     历史页那套（外层就带 rounded-lg）才是对的。
+
+    ★ 2026-12-28 TV 焦点结构重构：
+    外层不再是 <button>，改用「非交互容器 + 覆盖整张卡的透明主按钮 + 内容层」：
+      - 主按钮 [data-poster-card-action] 和 PosterImage 里的重试/刷新胶囊不再是父子嵌套，
+        避免非法嵌套交互元素与遥控器双重焦点语义；
+      - 内容层 pointer-events-none，点击统一落到覆盖主按钮；海报失败占位/胶囊自己
+        pointer-events-auto，会优先接管点击；
+      - 点覆盖按钮只打开详情；点胶囊只重试/刷新，二者不会再串。
   -->
-  <button class="poster-card group block w-full rounded-lg text-left" @click="open">
-    <div class="surface-1 relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
-      <PosterImage
-        :src="item.vod_pic"
-        :alt="item.vod_name"
-        :priority="priority"
-        :eager="eager"
-        img-class="transition duration-300 group-hover:brightness-110"
-      />
-
-      <!--
-        备注角标：评分（右上）+ 集数/备注（左下），样式在 tokens.css 的 .poster-badge。
-        两者都有时同时显示，例如「8.1」+「30集全」。
-      -->
-      <span v-if="badges.remark" class="poster-badge font-medium">{{ badges.remark }}</span>
-      <span v-if="badges.score" class="poster-badge poster-badge--score font-medium">
-        {{ badges.score }}
-      </span>
-
-      <!-- hover 播放按钮 -->
-      <div
-        class="absolute inset-0 grid place-items-center bg-field zoom-fade"
-      >
-        <span class="grid h-12 w-12 place-items-center rounded-full bg-accent/90 text-on-accent shadow-lg">
-          <svg class="ml-0.5 h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M8 5v14l11-7z" />
-          </svg>
-        </span>
-      </div>
-
-      <!-- 底部渐变 -->
-      <div
-        class="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/80 to-transparent"
-      />
-    </div>
-
-    <div class="mt-2 px-0.5">
-      <div class="poster-title truncate font-medium text-ink group-hover:text-accent">
-        {{ item.vod_name }}
-      </div>
-      <!-- 2026-11-18：标题与年份之间 2px → 4px，两行字不再糊成一块 -->
-      <div
-        v-if="metaText"
-        class="poster-meta mt-1 truncate text-[11px] text-ink-3 max-sm:mt-0.5 max-sm:text-[10px]"
-      >
-        {{ metaText }}
-      </div>
-      <div
-        v-if="isBiliItem && biliAuthor"
-        class="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-ink-3 max-sm:mt-0.5 max-sm:text-[10px]"
-      >
-        <img
-          v-if="item.bili_face && !avatarFailed"
-          :src="proxyImage(item.bili_face)"
-          alt=""
-          class="h-4 w-4 shrink-0 rounded-full bg-card object-cover"
-          decoding="async"
-          referrerpolicy="no-referrer"
-          @error="avatarFailed = true"
+  <div
+    class="poster-card group relative block w-full rounded-lg text-left"
+    data-poster-card
+    @click="open"
+  >
+    <div class="pointer-events-none relative z-10">
+      <div class="surface-1 relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
+        <PosterImage
+          :src="item.vod_pic"
+          :alt="item.vod_name"
+          :priority="priority"
+          :eager="eager"
+          :can-refresh="canRefresh"
+          :site="posterSite"
+          :vod-id="posterVodId"
+          :auto-fill="autoBackfill"
+          img-class="transition duration-300 group-hover:brightness-110"
+          @state="posterFailed = $event"
+          @refresh="$emit('refresh', $event)"
         />
-        <span
-          v-else
-          class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-accent/20 text-[9px] font-medium text-accent"
-        >{{ biliAuthor.slice(0, 1) }}</span>
-        <span class="min-w-0 truncate">{{ biliAuthor }}</span>
+
+        <!--
+          备注角标：评分（右上）+ 集数/备注（左下），样式在 tokens.css 的 .poster-badge。
+          两者都有时同时显示，例如「8.1」+「30集全」。
+        -->
+        <span v-if="badges.remark" class="poster-badge font-medium">{{ badges.remark }}</span>
+        <span v-if="badges.score" class="poster-badge poster-badge--score font-medium">
+          {{ badges.score }}
+        </span>
+
+        <!--
+          hover 播放按钮：纯视觉层，必须 pointer-events-none。
+          加载失败时隐藏，否则鼠标一悬停就把失败占位和重试入口盖掉。
+        -->
+        <div
+          v-if="!posterFailed"
+          class="pointer-events-none absolute inset-0 grid place-items-center bg-field zoom-fade"
+        >
+          <span class="grid h-12 w-12 place-items-center rounded-full bg-accent/90 text-on-accent shadow-lg">
+            <svg class="ml-0.5 h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+          </span>
+        </div>
+
+        <!-- 底部渐变 -->
+        <div
+          class="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/80 to-transparent"
+        />
+      </div>
+
+      <div class="mt-2 px-0.5">
+        <div class="poster-title truncate font-medium text-ink group-hover:text-accent">
+          {{ item.vod_name }}
+        </div>
+        <!-- 2026-11-18：标题与年份之间 2px → 4px，两行字不再糊成一块 -->
+        <div
+          v-if="metaText"
+          class="poster-meta mt-1 truncate text-[11px] text-ink-3 max-sm:mt-0.5 max-sm:text-[10px]"
+        >
+          {{ metaText }}
+        </div>
+        <div
+          v-if="isBiliItem && biliAuthor"
+          class="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-ink-3 max-sm:mt-0.5 max-sm:text-[10px]"
+        >
+          <img
+            v-if="item.bili_face && !avatarFailed"
+            :src="proxyImage(item.bili_face)"
+            alt=""
+            class="h-4 w-4 shrink-0 rounded-full bg-card object-cover"
+            decoding="async"
+            referrerpolicy="no-referrer"
+            @error="avatarFailed = true"
+          />
+          <span
+            v-else
+            class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-accent/20 text-[9px] font-medium text-accent"
+          >{{ biliAuthor.slice(0, 1) }}</span>
+          <span class="min-w-0 truncate">{{ biliAuthor }}</span>
+        </div>
       </div>
     </div>
-  </button>
+
+    <button
+      type="button"
+      data-poster-card-action
+      class="absolute inset-0 z-0 rounded-lg outline-none"
+      :aria-label="`打开 ${item.vod_name}`"
+      @click.stop="open"
+    ></button>
+  </div>
 </template>

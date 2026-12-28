@@ -199,6 +199,7 @@ public final class TraceRoutes {
             out.put("ok", true);
             out.put("stages", MetricStore.snapshot());
             out.put("traces", TraceStore.stats());
+            out.put("posterImages", core.PosterFailStats.snapshot());
             Api.sendJson(ex, 200, out.toString());
         } catch (Exception e) {
             Api.sendError(ex, 500, "读取指标失败");
@@ -294,6 +295,7 @@ public final class TraceRoutes {
             put(zip, "traces.json", traces.toString());
 
             put(zip, "metrics.json", MetricStore.snapshot().toString());
+            put(zip, "poster-failures.json", core.PosterFailStats.snapshot().toString());
 
             ContextProvider p = contextProvider;
             if (p != null) {

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { clearHistory, listHistory, pushHistory, removeHistory, type HistoryItem } from '@/stores/history'
 import PosterImage from '@/components/common/PosterImage.vue'
 import { fetchDetail } from '@/api'
+import { posterOfDetail } from '@/utils/posterBackfill'
 import { libraryStream, prewarmLibrary } from '@/api/library'
 import { dailySeries, fmtDuration, overview, summary } from '@/stores/watchStats'
 import type { StatsOverview } from '@/stores/watchStats'
@@ -97,6 +98,48 @@ const isEmpty = computed(() => items.value.length === 0)
  * 补到之后立刻写回 localStorage，下次进页面不用再查。
  */
 const POSTER_GAP = 260
+/** 回源一条历史的 detail 补封面/片名/备注；返回是否拿到可写回的信息。 */
+async function fillOnePoster(it: HistoryItem): Promise<boolean> {
+  if (!it.site || !it.vod_id || it.site.startsWith('__')) return false
+  try {
+    const r = await fetchDetail(it.site, it.vod_id, 12_000)
+    const v = r.list?.[0]
+    if (!v) return false
+    const pic = posterOfDetail(v)
+    const nm = typeof v.vod_name === 'string' ? v.vod_name.trim() : ''
+    // 一个都没补到就别写，避免把"源站也没图"变成反复回源
+    if (!pic && !nm) return false
+    pushHistory({
+      site: it.site,
+      siteName: it.siteName,
+      vod_id: it.vod_id,
+      // 空值不覆盖（见 mergeInto），所以这里只传真实拿到的
+      ...(pic ? { vod_pic: pic } : {}),
+      // 片名是纯数字 id 时说明当初也没拿到，一并补上
+      ...(nm && /^\d+$/.test(it.vod_name || '') ? { vod_name: nm } : {}),
+      ...(v.vod_remarks ? { vod_remarks: v.vod_remarks } : {}),
+      at: it.at,
+    }, { notify: false })
+    return !!(pic || nm)
+  } catch {
+    return false
+  }
+}
+
+/** 用户点空海报“点击刷新 / 刷新海报”：绕开进入页面时只补一次的限制，重新回源。 */
+async function refreshHistoryPoster(it: HistoryItem, done?: () => void) {
+  if (!it.site || !it.vod_id || it.site.startsWith('__')) {
+    done?.()
+    return
+  }
+  try {
+    await fillOnePoster(it)
+    items.value = listHistory()
+  } finally {
+    done?.()
+  }
+}
+
 async function fillMissingPosters() {
   const todo = items.value.filter((it) => !it.vod_pic && it.site && it.vod_id
     // 冒烟/测试写入的假站点，回源只会 404
@@ -106,28 +149,7 @@ async function fillMissingPosters() {
   const worker = async () => {
     while (i < todo.length) {
       const it = todo[i++]
-      try {
-        const r = await fetchDetail(it.site, it.vod_id)
-        const v = r.list?.[0]
-        if (!v) continue
-        const pic = typeof v.vod_pic === 'string' ? v.vod_pic.trim() : ''
-        const nm = typeof v.vod_name === 'string' ? v.vod_name.trim() : ''
-        // 一个都没补到就别写，避免把"源站也没图"变成反复回源
-        if (!pic && !nm) continue
-        pushHistory({
-          site: it.site,
-          siteName: it.siteName,
-          vod_id: it.vod_id,
-          // 空值不覆盖（见 mergeInto），所以这里只传真实拿到的
-          ...(pic ? { vod_pic: pic } : {}),
-          // 片名是纯数字 id 时说明当初也没拿到，一并补上
-          ...(nm && /^\d+$/.test(it.vod_name || '') ? { vod_name: nm } : {}),
-          ...(v.vod_remarks ? { vod_remarks: v.vod_remarks } : {}),
-          at: it.at,
-        }, { notify: false })
-      } catch {
-        /* 源站限流/超时都跳过，下次进页面再试 */
-      }
+      await fillOnePoster(it)
       // 轻微间隔：这些请求打的是同一个源站，连发容易 429
       await new Promise((r) => setTimeout(r, POSTER_GAP))
     }
@@ -632,18 +654,19 @@ onBeforeUnmount(() => {
         v-for="it in g.items"
         :key="`${it.site}|${it.vod_id}`"
         :data-hist-key="`${it.site}|${it.vod_id}`"
-        class="group cursor-pointer rounded-lg outline-none"
-        tabindex="0"
-        role="button"
+        data-poster-card
+        class="group relative cursor-pointer rounded-lg outline-none"
         :aria-label="`${it.vod_name} ${progressText(it) || ''}`"
         @click="open(it)"
-        @keydown.enter.prevent="open(it)"
       >
+        <div class="pointer-events-none relative z-10">
         <div class="relative overflow-hidden rounded-lg bg-elevated aspect-[2/3]">
           <PosterImage
             :src="it.vod_pic"
             :alt="it.vod_name"
+            :can-refresh="!!it.site && !it.site.startsWith('__')"
             img-class="zoom-media"
+            @refresh="refreshHistoryPoster(it, $event)"
           />
           <div
             class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent zoom-fade"
@@ -654,7 +677,7 @@ onBeforeUnmount(() => {
             （#4a5262），压在半透明黑底上等于看不见（2026-11-12 实测）。
           -->
           <button
-            class="absolute right-1.5 top-1.5 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white/80 opacity-0 transition hover:bg-hot/80 hover:text-on-hot group-hover:opacity-100 max-sm:h-10 max-sm:w-10 max-sm:bg-black/55 max-sm:opacity-100"
+            class="pointer-events-auto absolute right-1.5 top-1.5 z-20 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white/80 opacity-0 transition hover:bg-hot/80 hover:text-on-hot group-hover:opacity-100 max-sm:h-10 max-sm:w-10 max-sm:bg-black/55 max-sm:opacity-100"
             tabindex="-1"
             title="从历史中移除"
             @click="drop(it, $event)"
@@ -672,7 +695,7 @@ onBeforeUnmount(() => {
           </span>
           <!-- 详情次级入口：想换线路/跳集而不续播时用 -->
           <button
-            class="absolute bottom-1.5 right-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white/80 opacity-0 transition hover:bg-black/85 hover:text-white group-hover:opacity-100 max-sm:hidden"
+            class="pointer-events-auto absolute bottom-1.5 right-1.5 z-20 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white/80 opacity-0 transition hover:bg-black/85 hover:text-white group-hover:opacity-100 max-sm:hidden"
             tabindex="-1"
             title="打开详情（换线路 / 选集）"
             @click="openDetail(it, $event)"
@@ -691,7 +714,7 @@ onBeforeUnmount(() => {
             {{ it.vod_name }}
           </span>
           <button
-            class="hit-44 shrink-0 rounded px-2 py-1.5 text-[11px] text-ink-3 active:text-accent sm:hidden"
+            class="hit-44 pointer-events-auto relative z-20 shrink-0 rounded px-2 py-1.5 text-[11px] text-ink-3 active:text-accent sm:hidden"
             title="打开详情（换线路 / 选集）"
             @click="openDetail(it, $event)"
           >
@@ -705,6 +728,14 @@ onBeforeUnmount(() => {
         <p class="mt-0.5 truncate text-[11px] text-ink-3 max-sm:text-[10px]">
           {{ siteNameOf(it.site, it.siteName) }} · {{ fmtTime(it.at) }}
         </p>
+        </div>
+        <button
+          type="button"
+          data-poster-card-action
+          class="absolute inset-0 z-0 rounded-lg outline-none"
+          :aria-label="`${it.vod_name} ${progressText(it) || ''}`.trim()"
+          @click.stop="open(it)"
+        ></button>
       </li>
         </ul>
       </section>

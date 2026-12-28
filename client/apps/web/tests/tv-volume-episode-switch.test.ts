@@ -130,23 +130,18 @@ describe('TV 切集音量不塌陷', () => {
     w.unmount()
   })
 
-  it('TV 上键静音也走系统音量（不再直接翻元素 muted）', async () => {
-    document.documentElement.dataset.tv = '1'
-    const w = mountPlayer({ src: '' })
-    const v = fakeMedia(w)
-    await nextTick()
-    // 控制栏默认可见时上键归 tv-nav；这里直接断言源码入口一致即可，
-    // 行为由上面底栏静音用例覆盖（两者现在都走 toggleMute）。
+  it('TV 上键改为打开顶栏并聚焦优先入口，不再切换静音', () => {
     const src = readFileSync(
       join(__dirname, '..', 'src', 'components', 'player', 'VideoPlayer.vue'),
       'utf8',
     )
     const at = src.indexOf("case 'ArrowUp':")
-    const body = src.slice(at, at + 900)
-    expect(body).toContain('toggleMute()')
-    expect(body).not.toContain('vv.muted = !vv.muted')
-    document.documentElement.removeAttribute('data-tv')
-    w.unmount()
+    const body = src.slice(at, at + 700)
+    expect(body).toContain('focusTopCtrlButton')
+    expect(body).not.toContain('toggleMute()')
+    expect(src).toContain('data-tv-topbar')
+    expect(src).toContain('data-tv-dm-action')
+    expect(src).toContain('data-tv-cast')
   })
 
   it('接收页「开启声音」走系统音量（元素 muted 解不开系统 0）', async () => {

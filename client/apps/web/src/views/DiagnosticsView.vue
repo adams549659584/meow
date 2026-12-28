@@ -129,6 +129,25 @@ interface TraceView {
 const traces = ref<TraceView[]>([])
 const activeId = ref('')
 const metricStages = ref<Array<{ stage: string; calls: number; fails: number; failRate: number; p95: number; avgMs: number }>>([])
+/** 图片代理失败原因（后端 PosterFailStats，只看分类计数，不含 URL） */
+const posterFailureTotal = ref(0)
+const posterFailureRows = ref<Array<{ reason: string; label: string; count: number }>>([])
+const POSTER_FAIL_LABELS: Record<string, string> = {
+  not_found: '源站 404/410',
+  forbidden: '源站 401/403（防盗链）',
+  upstream_5xx: '源站 5xx',
+  http_other: '源站其它 4xx',
+  timeout: '拉取超时（总预算/连接/读取）',
+  network: '网络 / DNS / TLS 失败',
+  redirect_blocked: '重定向被拒或次数过多',
+  empty_response: '上游空响应',
+  unusable_image: '无效图 / 占位图',
+  format_unsupported: '不支持的格式（AVIF/HEIC 等）',
+  url_blocked: '地址被安全策略拦截',
+  rate_limited_local: '本机图片代理限流',
+  rate_limited_upstream: '源站限流 429',
+  placeholder_host: '占位/测试域名',
+}
 const traceStats = ref<{ count?: number; dropped?: number; file?: string }>({})
 const checks = ref<DoctorCheck[]>([])
 const doctorBusy = ref(false)
@@ -246,7 +265,10 @@ async function loadMetrics(): Promise<void> {
   try {
     const r = await fetch(`${apiBase()}/api/metrics`)
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    const j = (await r.json()) as { stages?: Record<string, any> }
+    const j = (await r.json()) as {
+      stages?: Record<string, any>
+      posterImages?: { total?: number; reasons?: Record<string, number> }
+    }
     metricStages.value = Object.keys(j.stages || {})
       .map((k) => ({
         stage: k,
@@ -257,6 +279,16 @@ async function loadMetrics(): Promise<void> {
         avgMs: Number(j.stages?.[k]?.avgMs || 0),
       }))
       .sort((a, b) => b.calls - a.calls)
+    const poster = j.posterImages || {}
+    posterFailureTotal.value = Number(poster.total || 0)
+    posterFailureRows.value = Object.keys(poster.reasons || {})
+      .map((reason) => ({
+        reason,
+        label: POSTER_FAIL_LABELS[reason] || reason,
+        count: Number(poster.reasons?.[reason] || 0),
+      }))
+      .filter((x) => x.count > 0)
+      .sort((a, b) => b.count - a.count)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   }
@@ -635,14 +667,18 @@ const traceConclusion = computed(() => {
 
 const metricsConclusion = computed(() => {
   const list = metricStages.value
-  if (!list.length) return '还没有指标（后端重启后清零）。用一会儿再来看。'
+  const posterTop = posterFailureRows.value[0]
+  const posterNote = posterTop
+    ? `海报图片失败 ${posterFailureTotal.value} 次，主要是「${posterTop.label}」（${posterTop.count} 次）。`
+    : ''
+  if (!list.length) return `还没有指标（后端重启后清零）。用一会儿再来看。${posterNote}`
   const voted = list.filter((s) => s.calls >= 3)
   const worst = [...(voted.length ? voted : list)].sort((a, b) => b.failRate - a.failRate)[0]
   const slow = [...list].sort((a, b) => b.p95 - a.p95)[0]
   if (worst && worst.failRate > 0.2) {
-    return `「${worst.stage}」失败率 ${(worst.failRate * 100).toFixed(0)}%（${worst.fails}/${worst.calls}），明显偏高；最慢的一步是「${slow.stage}」（p95 ${durText(slow.p95)}）。`
+    return `「${worst.stage}」失败率 ${(worst.failRate * 100).toFixed(0)}%（${worst.fails}/${worst.calls}），明显偏高；最慢的一步是「${slow.stage}」（p95 ${durText(slow.p95)}）。${posterNote}`
   }
-  return `各阶段失败率都正常；最慢的一步是「${slow.stage}」（p95 ${durText(slow.p95)}）。`
+  return `各阶段失败率都正常；最慢的一步是「${slow.stage}」（p95 ${durText(slow.p95)}）。${posterNote}`
 })
 
 const doctorConclusion = computed(() => {
@@ -984,6 +1020,24 @@ function askAiWithContext(): void {
           </tr>
         </tbody>
       </table>
+      </div>
+      <!-- 海报图片失败原因：与 stages 表同页，方便区分源站 404/403、超时、格式拒收、限流等 -->
+      <div class="rounded-lg border border-line bg-card px-3 py-2">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span class="text-[11px] font-medium text-ink">海报图片失败原因</span>
+          <span class="text-[11px] text-ink-3">共 {{ posterFailureTotal }} 次（进程内累计，重启清零）</span>
+        </div>
+        <div v-if="posterFailureRows.length" class="mt-2 flex flex-wrap gap-1.5">
+          <span
+            v-for="row in posterFailureRows"
+            :key="row.reason"
+            class="rounded-full border border-line bg-field px-2 py-0.5 text-[11px] text-ink-2"
+            :title="row.reason"
+          >
+            {{ row.label }} <span class="ml-0.5 font-medium text-ink">{{ row.count }}</span>
+          </span>
+        </div>
+        <p v-else class="mt-1.5 text-[11px] text-ink-3">还没有海报图片失败记录。</p>
       </div>
     </div>
 

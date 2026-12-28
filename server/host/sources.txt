@@ -106,6 +106,7 @@ server/host/src/shared/core/OutNoise.java
 server/host/src/shared/core/Outbound.java
 server/host/src/shared/core/Trace.java
 server/host/src/shared/core/TraceStore.java
+server/host/src/shared/core/PosterFailStats.java
 server/host/src/shared/core/PosterStore.java
 server/host/src/shared/core/Scrape.java
 server/host/src/shared/core/SearchTrace.java

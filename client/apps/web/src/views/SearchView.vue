@@ -24,6 +24,8 @@ export interface SearchSnap {
   total?: number
   noiseFiltered?: number
   noiseDowngraded?: number
+  /** 搜索结果缺封面时回源 detail 补到的图（key = site + id） */
+  posterFills?: Record<string, string>
 }
 const SNAP_MAX = 8
 const snapCache = new Map<string, SearchSnap>()
@@ -54,6 +56,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   cancelSearch,
   fetchCategory,
+  fetchDetail,
   fetchSearch,
   fetchSearchAll,
   fetchSearchSnapshot,
@@ -303,6 +306,15 @@ if (typeof window !== 'undefined') {
 /** 按源筛选：null = 全部显示 */
 const siteFilter = ref<string | null>(null)
 
+/** 搜索结果缺封面时，用 detail 回补到的海报（key = site + id）；不写回源站缓存。 */
+const posterFills = ref<Record<string, string>>({})
+function posterKey(site: string, id: string): string {
+  return `${site}\u0000${id}`
+}
+function posterFill(site: string, id: string): string {
+  return posterFills.value[posterKey(site, id)] || ''
+}
+
 /* ------------------------------------------------------------------ 会话缓存
  * 从详情返回搜索页时组件会重挂（路由没有 keep-alive），旧实现会在挂载时
  * 立刻清空结果再重新起聚合任务。后端逐源结果有 2 小时缓存，所以"重新搜"
@@ -322,6 +334,7 @@ function restoreSearchSnap(w: string): { had: boolean; taskId: string } {
   siteFilter.value = hit.siteFilter
   list.value = hit.list || []
   groups.value = hit.groups || []
+  posterFills.value = { ...(hit.posterFills || {}) }
   listPage.value = hit.listPage || 1
   listPageCount.value = hit.listPageCount || 1
   searchProgress.value = { returned: hit.returned || 0, total: hit.total || 0 }
@@ -355,6 +368,7 @@ function saveSearchSnap(): void {
     total: searchProgress.value.total,
     noiseFiltered: noiseFiltered.value,
     noiseDowngraded: noiseDowngraded.value,
+    posterFills: { ...posterFills.value },
   })
 }
 
@@ -383,20 +397,34 @@ const hits = computed<Hit[]>(() => {
     const srcs = g.sources || []
     if (!srcs.length) continue
     for (const s of srcs) {
+      const site = String(s.site)
+      const id = String(s.vod_id)
+      const pic = String(s.vod_pic || g.vod_pic || '').trim()
       out.push({
         key: `${s.site}\u0000${g.vod_name}\u0000${s.vod_id}`,
         vod_name: g.vod_name,
-        vod_pic: g.vod_pic,
+        vod_pic: pic || posterFill(site, id),
         vod_remarks: s.remarks || g.vod_remarks || '',
-        site: String(s.site),
+        site,
         site_name: String(s.site_name || s.site),
-        vod_id: String(s.vod_id),
+        vod_id: id,
         play_from: String(s.play_from || ''),
       })
     }
   }
   return out
 })
+
+/** 单站搜索结果的封面：自身 vod_pic 为空时用 detail 回补的结果。 */
+function itemPic(it: VodItem): string {
+  return String(it.vod_pic || '').trim() || posterFill(store.current || '', String(it.vod_id))
+}
+const listWithPics = computed(() =>
+  list.value.map((it) => {
+    const pic = itemPic(it)
+    return pic && pic !== it.vod_pic ? { ...it, vod_pic: pic } : it
+  }),
+)
 
 /**
  * 出现在结果里的所有源（含各自命中数）。
@@ -450,6 +478,127 @@ function linesOf(h: Hit): number {
   if (!h.play_from) return 0
   return h.play_from.split('$$$').filter(Boolean).length
 }
+
+/*
+ * 部分源站的搜索 brief 不带封面（或只有 detail 才回 vod_pic），卡片就会
+ * 一直停在胶片占位图。这里对「当前已渲染的缺图卡片」异步回源 detail 补图，
+ * 与历史页 fillMissingPosters 同一思路：
+ *  - 只补当前渲染窗口里缺图的条目，按站点源限并发 2、间隔 220ms，避免
+ *    一次搜索打几十个 detail 把源站/TV 首屏拖慢；
+ *  - 每个 (site, vod_id) 一轮只试一次，detail 也没图就保留占位，不反复回源；
+ *  - 补到的图只存在当前搜索会话（含返回搜索页的快照），不改源站缓存。
+ */
+const POSTER_FILL_CONCURRENCY = 2
+const POSTER_FILL_GAP = 220
+const POSTER_FILL_LIMIT = 48
+const posterTried = new Set<string>()
+const posterQueue: Array<{ key: string; site: string; id: string; round: number }> = []
+let posterInflight = 0
+let posterRound = 0
+let posterStarted = 0
+
+function resetPosterBackfill(clearFills: boolean): void {
+  posterRound++
+  posterQueue.length = 0
+  posterTried.clear()
+  posterStarted = 0
+  if (clearFills) posterFills.value = {}
+}
+
+/** 从详情取一条有效封面；详情无图/失败时返回空串（调用方保留占位，可手动刷新）。 */
+async function fetchDetailPoster(site: string, id: string): Promise<string> {
+  if (!site || !id || site.startsWith('__')) return ''
+  const r = await fetchDetail(site, id, 12_000)
+  const v = r.list?.[0] as { vod_pic?: unknown } | undefined
+  return typeof v?.vod_pic === 'string' ? v.vod_pic.trim() : ''
+}
+
+/** 用户点空海报“点击刷新 / 刷新海报”：绕开本轮一次尝试限制，重新回源 detail。 */
+async function refreshPoster(site: string, id: string, done?: () => void): Promise<void> {
+  if (!site || !id || site.startsWith('__')) {
+    done?.()
+    return
+  }
+  const key = posterKey(site, id)
+  const round = posterRound
+  posterTried.delete(key)
+  try {
+    const pic = await fetchDetailPoster(site, id)
+    // 新搜索/卸载会推进 posterRound；旧回调不能污染新结果
+    if (pic && round === posterRound) posterFills.value = { ...posterFills.value, [key]: pic }
+  } catch {
+    /* 仍失败：保留可刷新占位，用户可再试或直接进详情 */
+  } finally {
+    done?.()
+  }
+}
+
+function refreshHitPoster(h: Hit, done?: () => void): void {
+  void refreshPoster(h.site, String(h.vod_id), done)
+}
+
+function refreshListPoster(it: { vod_id?: unknown }, done?: () => void): void {
+  const site = store.current || ''
+  const id = String(it.vod_id || '')
+  if (site && id) void refreshPoster(site, id, done)
+  else done?.()
+}
+
+function pumpPosterBackfill(): void {
+  while (posterInflight < POSTER_FILL_CONCURRENCY && posterQueue.length) {
+    const job = posterQueue.shift()!
+    posterInflight++
+    void (async () => {
+      let pic = ''
+      try {
+        if (job.round === posterRound) {
+          pic = await fetchDetailPoster(job.site, job.id)
+        }
+      } catch {
+        /* 详情超时/限流：保留占位，下次搜索再试 */
+      } finally {
+        if (pic && job.round === posterRound) {
+          posterFills.value = { ...posterFills.value, [job.key]: pic }
+        }
+        await sleep(job.round === posterRound ? POSTER_FILL_GAP : 0)
+        posterInflight--
+        pumpPosterBackfill()
+      }
+    })()
+  }
+}
+
+function scheduleMissingPosters(): void {
+  if (posterStarted >= POSTER_FILL_LIMIT) return
+  const round = posterRound
+  const add = (site: string, id: string): void => {
+    if (posterStarted >= POSTER_FILL_LIMIT) return
+    if (!site || !id || site.startsWith('__')) return
+    const key = posterKey(site, id)
+    if (posterTried.has(key)) return
+    posterTried.add(key)
+    posterStarted++
+    posterQueue.push({ key, site, id, round })
+  }
+  if (scope.value === 'current' && store.current) {
+    for (const it of list.value) {
+      if (posterStarted >= POSTER_FILL_LIMIT) break
+      if (!String(it.vod_pic || '').trim()) add(store.current, String(it.vod_id))
+    }
+  } else {
+    for (const h of shownHits.value) {
+      if (posterStarted >= POSTER_FILL_LIMIT) break
+      if (!h.vod_pic) add(h.site, h.vod_id)
+    }
+  }
+  pumpPosterBackfill()
+}
+
+watch(
+  [shownHits, list, () => scope.value],
+  () => scheduleMissingPosters(),
+  { immediate: true },
+)
 
 /**
  * 切换源筛选。
@@ -530,6 +679,7 @@ async function run(force = false, retry = 0, silent = false, resumeTaskId = '') 
   searchTaskId.value = resumeTaskId || ''
   if (!silent) {
     error.value = ''
+    resetPosterBackfill(true)
     list.value = []
     groups.value = []
     siteFilter.value = null
@@ -1050,9 +1200,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   // 离开前把当前部分结果和 taskId 留进会话缓存，返回时直接接上/恢复
   saveSearchSnap()
-  // 作废本页在途轮询（后端任务继续跑，由共享会话供详情/返回复用）
+  // 作废本页在途轮询与海报补图回调（后端任务继续跑，由共享会话供详情/返回复用）
   runSeq++
   hotSeq++
+  posterRound++
+  posterQueue.length = 0
   const w = window as unknown as { __meowTvPageBack?: () => boolean }
   if (w.__meowTvPageBack === handleTvBackHere) w.__meowTvPageBack = undefined
   window.dispatchEvent(new Event('meow:tv-pageback'))
@@ -1511,69 +1663,89 @@ onBeforeUnmount(() => {
 
         <!-- 缩略图视图 -->
         <div v-if="layout === 'grid'" :key="`grid-${siteFilter || 'all'}`" class="poster-grid" :style="colsStyle(groupCols)">
-          <button
+          <div
             v-for="(h, i) in shownHits"
             :key="h.key"
-            class="group rounded-lg text-left"
+            data-poster-card
+            class="group relative rounded-lg text-left"
             :data-hit="`${h.site}|${h.vod_id}`"
             :title="`${h.vod_name} · ${h.site_name}`"
             @click="openHit(h)"
           >
-            <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
-              <PosterImage :src="h.vod_pic" :alt="h.vod_name" :priority="i < 12" img-class="zoom-media" />
-              <!-- 一卡一源（2026-11-30 用户裁定：不做同名合并，保持每个源一张卡） -->
-              <span
-                class="absolute left-1.5 top-1.5 max-w-[calc(100%-0.75rem)] truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-accent backdrop-blur"
-              >
-                {{ h.site_name }}
-              </span>
-              <!-- 备注角标（24集全之类） -->
-              <span
-                v-if="h.vod_remarks"
-                class="poster-badge"
-                :class="isScoreRemarks(h.vod_remarks) ? 'poster-badge--score' : ''"
-              >
-                {{ h.vod_remarks }}
-              </span>
-              <div class="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/80 to-transparent" />
+            <div class="pointer-events-none relative z-10">
+              <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
+                <PosterImage :src="h.vod_pic" :alt="h.vod_name" :priority="i < 12" :can-refresh="!h.vod_pic" img-class="zoom-media" @refresh="refreshHitPoster(h, $event)" />
+                <!-- 一卡一源（2026-11-30 用户裁定：不做同名合并，保持每个源一张卡） -->
+                <span
+                  class="absolute left-1.5 top-1.5 max-w-[calc(100%-0.75rem)] truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-accent backdrop-blur"
+                >
+                  {{ h.site_name }}
+                </span>
+                <!-- 备注角标（24集全之类） -->
+                <span
+                  v-if="h.vod_remarks"
+                  class="poster-badge"
+                  :class="isScoreRemarks(h.vod_remarks) ? 'poster-badge--score' : ''"
+                >
+                  {{ h.vod_remarks }}
+                </span>
+                <div class="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/80 to-transparent" />
+              </div>
+              <p class="poster-title mt-2 truncate font-medium group-hover:text-accent">
+                {{ h.vod_name }}
+              </p>
+              <p class="mt-0.5 truncate text-[11px] text-ink-3">
+                {{ h.site_name }}<template v-if="linesOf(h) > 1"> · {{ linesOf(h) }} 线路</template>
+              </p>
             </div>
-            <p class="poster-title mt-2 truncate font-medium group-hover:text-accent">
-              {{ h.vod_name }}
-            </p>
-            <p class="mt-0.5 truncate text-[11px] text-ink-3">
-              {{ h.site_name }}<template v-if="linesOf(h) > 1"> · {{ linesOf(h) }} 线路</template>
-            </p>
-          </button>
+            <button
+              type="button"
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="`打开 ${h.vod_name}`"
+              @click.stop="openHit(h)"
+            ></button>
+          </div>
         </div>
 
         <!-- 列表视图 -->
         <div v-else :key="`list-${siteFilter || 'all'}`" class="space-y-2">
-          <button
+          <div
             v-for="h in shownHits"
             :key="h.key"
-            class="flex w-full items-center gap-4 rounded-lg border border-line bg-surface p-3 text-left transition hover:border-accent/30 hover:bg-elevated"
+            data-poster-card
+            class="group relative rounded-lg border border-line bg-surface text-left transition hover:border-accent/30 hover:bg-elevated"
             :data-hit="`${h.site}|${h.vod_id}`"
             @click="openHit(h)"
           >
-            <div class="h-20 w-14 shrink-0 overflow-hidden rounded bg-elevated">
-              <PosterImage :src="h.vod_pic" :alt="h.vod_name" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-sm font-medium">{{ h.vod_name }}</div>
-              <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <span class="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent">
-                  {{ h.site_name }}
-                </span>
-                <span v-if="linesOf(h) > 1" class="text-[11px] text-ink-3">
-                  {{ linesOf(h) }} 条线路
-                </span>
-                <span v-if="h.vod_remarks" class="text-[11px] text-ink-3">{{ h.vod_remarks }}</span>
+            <div class="pointer-events-none relative z-10 flex w-full items-center gap-4 p-3">
+              <div class="h-20 w-14 shrink-0 overflow-hidden rounded bg-elevated">
+                <PosterImage :src="h.vod_pic" :alt="h.vod_name" :can-refresh="!h.vod_pic" pill-compact @refresh="refreshHitPoster(h, $event)" />
               </div>
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm font-medium">{{ h.vod_name }}</div>
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span class="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                    {{ h.site_name }}
+                  </span>
+                  <span v-if="linesOf(h) > 1" class="text-[11px] text-ink-3">
+                    {{ linesOf(h) }} 条线路
+                  </span>
+                  <span v-if="h.vod_remarks" class="text-[11px] text-ink-3">{{ h.vod_remarks }}</span>
+                </div>
+              </div>
+              <svg class="h-4 w-4 shrink-0 text-ink-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
             </div>
-            <svg class="h-4 w-4 shrink-0 text-ink-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="m9 18 6-6-6-6" />
-            </svg>
-          </button>
+            <button
+              type="button"
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="`打开 ${h.vod_name}`"
+              @click.stop="openHit(h)"
+            ></button>
+          </div>
         </div>
 
         <!-- 分批渲染的尾部哨兵：进视野再追加下一批（两种视图共用） -->
@@ -1582,34 +1754,46 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 单站结果 -->
-    <div v-else-if="list.length" class="poster-grid mt-8" :style="colsStyle(listCols)">
-      <PosterCard
-        v-for="(item, i) in list"
-        :key="item.vod_id"
-        :item="item"
-        :site="store.current"
-        :priority="i < 12"
-      />
-    </div>
-    <!-- 单站翻页哨兵：进视野自动取下一页（`pagecount` 之前拿到就扔，见 script） -->
-    <div
-      v-if="list.length && scope === 'current'"
-      ref="moreEl"
-      class="mt-6 flex h-11 items-center justify-center text-xs text-ink-3"
-    >
-      <span v-if="loadingMore" class="flex items-center gap-2">
-        <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-line-hover border-t-accent" />
-        正在加载更多…
-      </span>
-      <button
-        v-else-if="moreError"
-        type="button"
-        class="rounded-md bg-card px-3 py-2 hover:bg-card-hover"
-        @click="loadMore"
+    <!--
+      ★ 必须给单站结果独立的滚动容器（2026-12-28 TV 实测踩过）：
+      根节点在 md/TV 下是 h-[calc(100vh-var(--header-h))] + overflow-hidden；
+      聚合分支自己有 md:overflow-y-auto 的右栏，而单站结果原来直接挂在根节点下，
+      结果超过一屏会被裁掉、方向键也滚不到下一行（TV 单站搜出 12 条时只能看到
+      第一行和第二行顶部）。md:p-2.5 与聚合右栏一致，避免焦点环被 overflow 裁掉。
+    -->
+    <div v-else-if="list.length" class="min-h-0 md:flex-1 md:overflow-y-auto md:p-2.5">
+      <div class="poster-grid mt-8" :style="colsStyle(listCols)">
+        <PosterCard
+          v-for="(item, i) in listWithPics"
+          :key="item.vod_id"
+          :item="item"
+          :site="store.current"
+          :priority="i < 12"
+          :can-refresh="!item.vod_pic"
+          :auto-backfill="false"
+          @refresh="refreshListPoster(item, $event)"
+        />
+      </div>
+      <!-- 单站翻页哨兵：进视野自动取下一页（`pagecount` 之前拿到就扔，见 script） -->
+      <div
+        v-if="scope === 'current'"
+        ref="moreEl"
+        class="mt-6 flex h-11 items-center justify-center text-xs text-ink-3"
       >
-        加载失败，点此重试
-      </button>
-      <span v-else-if="listPage < listPageCount">继续下滑加载更多</span>
+        <span v-if="loadingMore" class="flex items-center gap-2">
+          <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-line-hover border-t-accent" />
+          正在加载更多…
+        </span>
+        <button
+          v-else-if="moreError"
+          type="button"
+          class="rounded-md bg-card px-3 py-2 hover:bg-card-hover"
+          @click="loadMore"
+        >
+          加载失败，点此重试
+        </button>
+        <span v-else-if="listPage < listPageCount">继续下滑加载更多</span>
+      </div>
     </div>
     </template>
   </div>

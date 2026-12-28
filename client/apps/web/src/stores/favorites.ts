@@ -123,6 +123,22 @@ export function refreshFavoriteRemarks(site: string, vodId: string, remarks: str
   persist(list)
 }
 
+/**
+ * 用源站 detail 回源到的封面补全收藏条目（只填空值，不覆盖已有封面）。
+ *
+ * <p>收藏页没有自动回补时，空封面会一直是胶片占位；用户通过海报“刷新海报”
+ * 触发一次 detail 回源后写回本地，下一次进入收藏页直接复用。
+ */
+export function refreshFavoritePoster(site: string, vodId: string, pic: string): void {
+  const list = listFavorites()
+  const it = list.find((x) => x.site === site && x.vod_id === vodId)
+  if (!it) return
+  const next = (pic || '').trim()
+  if (!next || next === it.vod_pic) return
+  it.vod_pic = next
+  persist(list)
+}
+
 export function removeFavorite(
   site: string,
   vodId: string,

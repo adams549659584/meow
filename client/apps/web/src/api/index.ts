@@ -928,12 +928,13 @@ export async function fetchCategory(
   })
 }
 
-export async function fetchDetail(site: string, id: string): Promise<DetailResult> {
+export async function fetchDetail(site: string, id: string, timeoutMs?: number): Promise<DetailResult> {
   const done = spanStart('detail', { site })
   try {
     const r = await request<DetailResult>(`/api/${encodeURIComponent(site)}/detail`, {
       method: 'POST',
       body: { id },
+      ...(timeoutMs ? { timeout: timeoutMs } : {}),
     })
     done(true)
     return r

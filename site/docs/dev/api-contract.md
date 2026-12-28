@@ -338,8 +338,11 @@ POST /api/{site}/{action}
 - `sites` 省略 = 全站；跳过手动停用、环境不支持、连续超时、已失效的源，
   并保留至少 `MIN_ALIVE_SITES` 个源保底。
 - 响应：`{"groups":[{"vod_name":"片名","vod_pic":"…","vod_remarks":"…",
-  "sources":[{"site":"AppRJ","site_name":"潮流","vod_id":"123","remarks":"…"}]}],
+  "sources":[{"site":"AppRJ","site_name":"潮流","vod_id":"123","vod_pic":"…","remarks":"…"}]}],
   "skippedDegraded":3}`。
+- 搜索 brief 的封面字段按 `vod_pic` → `vod_pic_thumb` → `vod_pic_slide` → `pic` → `cover`
+  取第一个非空有效值（忽略 `"null"` / `"undefined"`）；`sources[].vod_pic` 也带源自己的封面。
+  brief 实在没有封面时前端会按当前渲染窗口异步回源 `detail` 补齐（每源并发受控，只存当前搜索会话）。
 - **不按片名合并**：每源一条，否则详情页会丢线路；同名分组由前端做。
   噪音词命中时条目带 `"noise":true` 或被剔除。
 
@@ -461,12 +464,23 @@ spider 对象经 `normalizePlay` 的结果，**不是** `{ok,data}` 包装：
 `/api/proxy/image?url=<urlencoded>[&referer=…][&ua=…]`。
 
 - `url` 支持 `图片地址@Referer=…@User-Agent=…` 内嵌尾巴，也接受独立 `referer`/`ua`。
-- 入口宽松档 SSRF；回环与云元数据仍拒绝。
+  只识别这两个约定的尾巴，URL 路径/查询里本身的 `@` 会保留；同时清洗首尾空白、
+  `//` 协议相对地址、`\/` 转义斜杠与 `&amp;` 实体。
+- 入口宽松档 SSRF；回环与云元数据仍拒绝。上游 301/302/303/307/308 **由后端安全跟随**
+  （最多 3 跳，每跳重新校验：公网目标用严格档，初始为宽松档局域网地址时允许局域网内
+  跳转，公网跳内网仍拒绝）。磁盘缓存始终按原始 URL 记键。
+- 上游请求固定 `Accept-Encoding: identity`（避免 gzip 响应导致魔数嗅探失败），并按
+  豆瓣/B 站/腾讯/爱奇艺/优酷/芒果/搜狐/网易/咪咕/微博/百度等域名补默认 Referer；
+  用户显式给的 `referer`/`ua` 优先。开启出站代理时走代理链路，DoH 多 IP 直连让位。
+- 读上游 body 断流/超时收敛为 502 `no-store`（不再抛成 500）。
 - **先查磁盘海报缓存**：命中零网络请求，`Cache-Control: public, max-age=604800`，
   `X-Meow-Poster: disk`。
-- 未命中：按魔数判真实格式，不信任 `Content-Type`；能识别就按 `jpeg/png/gif/webp` 下发，
-  识别不出退回上游类型。**AVIF/HEIC 一律 415**（老 TV 内核解不了）。响应
+- 未命中：按魔数判真实格式，不信任 `Content-Type`；只接受可识别的 `jpeg/png/gif/webp`
+  且至少 16px 的图片。**空响应、HTML/JSON 错误页、4x8/1x1 等透明占位图一律 502** 且
+  `no-store`，不写浏览器缓存也不落盘；**AVIF/HEIC 一律 415**。正常图片响应
   `Cache-Control: public, max-age=86400`，并顺手落盘。
+- 失败地址有 60 秒内存负缓存；前端点击重试会带 `&_r=`，后端识别到 `_r` 时跳过负缓存
+  真正回源重试。磁盘里的旧空图/占位图在读取时直接丢弃并回源。
 
 ### 5.4 `GET /api/proxy/danmaku`
 

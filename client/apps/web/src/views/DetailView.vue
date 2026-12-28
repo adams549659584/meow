@@ -3248,23 +3248,32 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div v-if="spaceRef.length" class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          <button
+          <div
             v-for="r in spaceRef"
             :key="r.vod_id"
-            type="button"
-            class="group min-w-0 text-left"
+            data-poster-card
+            class="group relative min-w-0 text-left"
             @click="openRelated(r)"
           >
-            <div class="aspect-video overflow-hidden rounded-lg bg-field">
-              <PosterImage :src="r.vod_pic" :alt="r.vod_name" />
+            <div class="pointer-events-none relative z-10">
+              <div class="aspect-video overflow-hidden rounded-lg bg-field">
+                <PosterImage :src="r.vod_pic" :alt="r.vod_name" :site="site" :vod-id="r.vod_id" />
+              </div>
+              <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+                {{ r.vod_name }}
+              </div>
+              <div class="mt-1 truncate text-[11px] text-ink-3">
+                {{ r.vod_remarks }}
+              </div>
             </div>
-            <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
-              {{ r.vod_name }}
-            </div>
-            <div class="mt-1 truncate text-[11px] text-ink-3">
-              {{ r.vod_remarks }}
-            </div>
-          </button>
+            <button
+              type="button"
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="r.vod_name"
+              @click.stop="openRelated(r)"
+            ></button>
+          </div>
         </div>
       </section>
 
@@ -3282,23 +3291,32 @@ onBeforeUnmount(() => {
           相关推荐加载失败：{{ relatedError }}
         </div>
         <div v-else class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          <button
+          <div
             v-for="r in relatedRef"
             :key="r.vod_id"
-            type="button"
-            class="group min-w-0 text-left"
+            data-poster-card
+            class="group relative min-w-0 text-left"
             @click="openRelated(r)"
           >
-            <div class="aspect-video overflow-hidden rounded-lg bg-field">
-              <PosterImage :src="r.vod_pic" :alt="r.vod_name" />
+            <div class="pointer-events-none relative z-10">
+              <div class="aspect-video overflow-hidden rounded-lg bg-field">
+                <PosterImage :src="r.vod_pic" :alt="r.vod_name" :site="site" :vod-id="r.vod_id" />
+              </div>
+              <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
+                {{ r.vod_name }}
+              </div>
+              <div class="mt-1 truncate text-[11px] text-ink-3">
+                {{ r.vod_actor }}<span v-if="r.vod_remarks"> · {{ r.vod_remarks }}</span>
+              </div>
             </div>
-            <div class="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug text-ink group-hover:text-accent">
-              {{ r.vod_name }}
-            </div>
-            <div class="mt-1 truncate text-[11px] text-ink-3">
-              {{ r.vod_actor }}<span v-if="r.vod_remarks"> · {{ r.vod_remarks }}</span>
-            </div>
-          </button>
+            <button
+              type="button"
+              data-poster-card-action
+              class="absolute inset-0 z-0 rounded-lg outline-none"
+              :aria-label="r.vod_name"
+              @click.stop="openRelated(r)"
+            ></button>
+          </div>
         </div>
       </section>
     </template>

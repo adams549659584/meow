@@ -65,6 +65,15 @@ public final class PosterStore {
     private static final long MAX_BYTES = 1000L * 1024 * 1024;
     /** 单张超过这个大小就不存（防止把视频/畸形响应当图片存进来）。 */
     private static final int MAX_ONE = 8 * 1024 * 1024;
+    /**
+     * 可接受的最小图片边长。
+     *
+     * <p>部分图床遇到防盗链/错误地址时不返回 404，而是返回 4x8 / 1x1 的透明 GIF
+     * 占位图（实测 52 字节）。这种图能"加载成功"但页面上就是一块空海报；如果
+     * 按普通图片缓存下来，之后点重试也永远只拿到占位图。小于 16px 一律当作
+     * 占位图拒绝，不落盘、不进浏览器长缓存。
+     */
+    private static final int MIN_POSTER_EDGE = 16;
 
     /**
      * 内存 LRU（2026-11-30 性能批）。
@@ -246,7 +255,20 @@ public final class PosterStore {
                 return null;
             }
             byte[] data = Files.readAllBytes(p);
-            if (data.length == 0) return null;
+            if (!isUsableImage(data)) {
+                // 旧版本可能缓存过空文件、HTML 错误页或 4x8 透明占位图：
+                // 读到就丢弃并清索引，让请求回源拿新图，不能继续把空海报发出去。
+                try {
+                    Files.deleteIfExists(p);
+                } catch (Exception ignored) {
+                }
+                synchronized (PosterStore.class) {
+                    index().remove(url);
+                }
+                schedulePersist();
+                core.LogBuffer.warn("image", "drop unusable cached poster: " + p.getFileName());
+                return null;
+            }
             memPut(url, data);
             touch(url);
             return data;
@@ -299,14 +321,23 @@ public final class PosterStore {
      */
     public static boolean put(String url, byte[] data, String kind) {
         if (url == null || url.isEmpty() || data == null) return false;
-        if (data.length == 0 || data.length > MAX_ONE) return false;
+        if (data.length > MAX_ONE || !isUsableImage(data)) return false;
         try {
+            String realKind = sniffOrNull(data);
+            if (realKind == null) return false;
             Path d = dir();
             Files.createDirectories(d);
-            String name = hash(url) + "." + extOf(kind);
+            String name = hash(url) + "." + extOf(realKind);
             Path p = d.resolve(name);
-            // 已存在就不重写（同一张图重复拉时省一次 IO）
-            if (!Files.isRegularFile(p)) {
+            // 已存在且内容仍是可用图片才跳过写盘；旧缓存坏图要覆盖掉。
+            boolean existingOk = false;
+            if (Files.isRegularFile(p)) {
+                try {
+                    existingOk = isUsableImage(Files.readAllBytes(p));
+                } catch (Exception ignored) {
+                }
+            }
+            if (!existingOk) {
                 Path tmp = d.resolve(name + ".tmp");
                 Files.write(tmp, data);
                 Files.move(tmp, p, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -471,5 +502,98 @@ public final class PosterStore {
         if (d.length > 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F'
                 && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P') return "webp";
         return null;
+    }
+
+    /**
+     * 是否是一张可展示、可缓存的有效海报。
+     *
+     * <p>拒绝：空响应、HTML/JSON 错误页、未知格式、1x1/4x8 透明占位图。
+     * 与 ApiServer 的图片代理共用同一判据，避免"代理返回 200 空图 → 浏览器
+     * 和磁盘一起缓存一整天"。
+     */
+    public static boolean isUsableImage(byte[] d) {
+        if (d == null || d.length == 0) return false;
+        String kind = sniffOrNull(d);
+        if (kind == null) return false;
+        int[] wh = imageDimensions(d, kind);
+        if (wh == null) {
+            // 极少数合法变体解析不出尺寸：保守拦截极小占位图，放行正常大图
+            return d.length >= 512;
+        }
+        return wh[0] >= MIN_POSTER_EDGE && wh[1] >= MIN_POSTER_EDGE;
+    }
+
+    /** 按格式读图片宽高；读不出返回 null。不依赖 java.awt / ImageIO（Android 端没有）。 */
+    private static int[] imageDimensions(byte[] d, String kind) {
+        try {
+            if ("png".equals(kind)) {
+                if (d.length < 24) return null;
+                return new int[]{readIntBE(d, 16), readIntBE(d, 20)};
+            }
+            if ("gif".equals(kind)) {
+                if (d.length < 10) return null;
+                return new int[]{
+                        (d[6] & 0xFF) | ((d[7] & 0xFF) << 8),
+                        (d[8] & 0xFF) | ((d[9] & 0xFF) << 8)};
+            }
+            if ("jpeg".equals(kind)) {
+                int i = 2;
+                while (i + 3 < d.length) {
+                    if ((d[i] & 0xFF) != 0xFF) {
+                        i++;
+                        continue;
+                    }
+                    while (i < d.length && (d[i] & 0xFF) == 0xFF) i++;
+                    if (i >= d.length) break;
+                    int marker = d[i] & 0xFF;
+                    i++;
+                    if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+                    if (marker == 0xD9 || marker == 0xDA) break;
+                    if (i + 2 > d.length) break;
+                    int len = ((d[i] & 0xFF) << 8) | (d[i + 1] & 0xFF);
+                    if (len < 2) break;
+                    boolean sof = (marker >= 0xC0 && marker <= 0xC3)
+                            || (marker >= 0xC5 && marker <= 0xC7)
+                            || (marker >= 0xC9 && marker <= 0xCB)
+                            || (marker >= 0xCD && marker <= 0xCF);
+                    if (sof) {
+                        if (i + 7 > d.length) break;
+                        int h = ((d[i + 3] & 0xFF) << 8) | (d[i + 4] & 0xFF);
+                        int w = ((d[i + 5] & 0xFF) << 8) | (d[i + 6] & 0xFF);
+                        return new int[]{w, h};
+                    }
+                    i += len;
+                }
+                return null;
+            }
+            if ("webp".equals(kind)) {
+                if (d.length < 30) return null;
+                String chunk = new String(d, 12, 4, java.nio.charset.StandardCharsets.US_ASCII);
+                if ("VP8X".equals(chunk)) {
+                    int w = 1 + ((d[24] & 0xFF) | ((d[25] & 0xFF) << 8) | ((d[26] & 0xFF) << 16));
+                    int h = 1 + ((d[27] & 0xFF) | ((d[28] & 0xFF) << 8) | ((d[29] & 0xFF) << 16));
+                    return new int[]{w, h};
+                }
+                if ("VP8 ".equals(chunk)) {
+                    int w = ((d[26] & 0xFF) | ((d[27] & 0xFF) << 8)) & 0x3FFF;
+                    int h = ((d[28] & 0xFF) | ((d[29] & 0xFF) << 8)) & 0x3FFF;
+                    return new int[]{w, h};
+                }
+                if ("VP8L".equals(chunk)) {
+                    long bits = (d[21] & 0xFFL) | ((d[22] & 0xFFL) << 8)
+                            | ((d[23] & 0xFFL) << 16) | ((d[24] & 0xFFL) << 24);
+                    int w = (int) (bits & 0x3FFFL) + 1;
+                    int h = (int) ((bits >> 14) & 0x3FFFL) + 1;
+                    return new int[]{w, h};
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static int readIntBE(byte[] d, int off) {
+        return ((d[off] & 0xFF) << 24) | ((d[off + 1] & 0xFF) << 16)
+                | ((d[off + 2] & 0xFF) << 8) | (d[off + 3] & 0xFF);
     }
 }
