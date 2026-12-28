@@ -166,6 +166,7 @@ Docker 若报 `猫源引擎 HTTP 403：... drpy: unauthorized`，是 apiserver �
   确认导入只写入你选中的那个仓。
 - 想换仓回「设置 → 搜索与源」点「切到这个仓」；同一时刻只有一个仓生效。
 - 同源的 `/live` 是直播源（约 130 频道），`/live-web` 是网页直播源（约 496 个网页频道），
+  内容均来自第三方上游、不审核也不保证可用；
   在「设置 → 直播源」或直播页源管理里单独导入，不会随点播配置一起写进来。
 - Pages 打不开就用 raw 备用入口 `.../meow-sources-hub/main/docs/vod-raw`；
   两个都不通就改用 `chrplus/meow-sources` 镜像或自建。
