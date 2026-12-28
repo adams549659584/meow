@@ -19,6 +19,7 @@ from . import intents, llm, safety, sourcecheck
 from .facts import Facts
 from .humanize import polish_reply, wants_script_reply
 from .persona import load_persona, scene_hint
+from .policy import SOURCE_REQUEST_REPLY, is_source_request
 from .quota import Quota
 from .retrieve import DocStore
 from .session import Sessions
@@ -1559,6 +1560,19 @@ class Engine:
             meta["reason"] = reason
             meta["total_ms"] = int((time.monotonic() - started) * 1000)
             return Answer(refusal, meta)
+
+        # 求源类请求是硬政策：不经过模型/检索/工具，避免任何源仓库或源地址被带出来。
+        if is_source_request(focus_question):
+            meta["status"] = "policy"
+            meta["policy"] = "source_request"
+            meta["total_ms"] = int((time.monotonic() - started) * 1000)
+            if remember:
+                try:
+                    key = session_key or self.session_key_for(group_openid, member_openid)
+                    self.sessions.add(key, focus_question, SOURCE_REQUEST_REPLY)
+                except Exception:
+                    pass
+            return Answer(SOURCE_REQUEST_REPLY, meta)
 
         agent_ready = bool(
             allow_agent and self.config.agent_enabled and self._model_healthy()

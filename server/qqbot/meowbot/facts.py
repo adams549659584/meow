@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .policy import SOURCE_REQUEST_REPLY, is_source_request
+
 
 @dataclass(frozen=True)
 class Facts:
@@ -34,15 +36,13 @@ class Facts:
         return self.site + "guide/faq.html"
 
     @property
-    def source_hub(self) -> str:
-        return "https://upchr.github.io/meow-sources-hub/vod"
-
-    @property
     def license_page(self) -> str:
         return self.site + "reference/license.html"
 
     def answer(self, question: str) -> str | None:
         q = question.strip()
+        if is_source_request(q):
+            return SOURCE_REQUEST_REPLY
         patterns = (
             (
                 r"你是什么模型|底层模型|用的什么(ai|模型)|什么大模型|模型是什么|模型是哪个",
@@ -88,21 +88,6 @@ class Facts:
                 f"下载页：{self.downloads}\n"
                 "按平台选一个包（Windows / macOS / 安卓 / iOS / TV / 飞牛 / Docker），"
                 "同一平台不要重复装。",
-            ),
-            (
-                r"^(?![\s\S]*(失败|报错|错误|无法|不能|打不开|读不了|读取失败|没结果|搜不到|连不上|没站点))"
-                r"[\s\S]*(聚合源|meow-sources-hub|源订阅|订阅源|源服务地址|"
-                r"(?:哪里|去哪|从哪|怎么)(?:获取|找|弄|找得到)?(?:源包|源地址|源))",
-                f"现成聚合源（GitHub Pages 多仓索引）：{self.source_hub}\n"
-                "当前 9 个仓：肥猫单仓 / 肥猫多仓、脚本源、HPP源、aiwex、Park源、LunaTV源、"
-                "Fndepot来源、18no（页面合计约 559 站，随上游每日变化，以读取探测为准）。\n"
-                "读取后挑一个仓点「切到这个仓」再导入，同一时刻一个仓生效。\n"
-                "同源直播：/live 约 130 个直播频道，/live-web 约 496 个网页直播频道，"
-                "在设置 → 直播源或直播页源管理里单独添加。\n"
-                "Pages 打不开就用 raw：\n"
-                "https://raw.githubusercontent.com/upchr/meow-sources-hub/main/docs/vod-raw\n"
-                "要自己部署或固定版本，用 chrplus/meow-sources:2.2.3 镜像"
-                "（自带 5 个默认仓：肥猫、脚本源、18no、Fndepot、aiwex）。",
             ),
             (
                 r"代理怎么|怎么配代理|设置代理|代理地址|socks5|http代理|源站被墙|走代理",

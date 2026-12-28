@@ -268,23 +268,15 @@ INTENTS: tuple[Intent, ...] = (
             r"|(?:有哪些|有什么|哪些|什么)(?:可用|现成|已知)?的?源(?![站包])"
         ),
         answer=(
+            "猫窝不提供源，也不提供盗版内容；具体请自行到网上查找，或看群友之间分享。\n"
+            "也请不要在群内讨论求源这类话题。\n\n"
             "猫窝本身不内置第三方影视片源，只有少量免配置入口：\n"
             "· 豆瓣 / 豆瓣预告：元数据，可浏览首页、分类、详情与评分，不提供播放线路。\n"
             "· 红果短剧、哔哩哔哩：内置源，可直接搜索/播放；都需要 Node 运行时"
             "（TV 在设置 →「运行时」装 Node，PC 先装 Node 再装 drpy，Docker 用 drpy 容器，iOS 随包 Node）。\n\n"
-            "社区聚合源（GitHub Pages 多仓索引）：\n"
-            "https://upchr.github.io/meow-sources-hub/vod\n"
-            "当前 9 个仓：肥猫单仓 / 肥猫多仓、脚本源、HPP源、aiwex、Park源、LunaTV源、"
-            "Fndepot来源、18no；页面合计约 559 站（每日变化，以读取探测为准）。"
-            "读取后挑一个仓「切到这个仓」再导入，同一时刻只有一个仓生效。\n"
-            "同一地址还提供直播源：/live 约 130 个频道，/live-web 约 496 个网页直播频道。\n"
-            "Pages 打不开用 raw：https://raw.githubusercontent.com/upchr/meow-sources-hub/main/docs/vod-raw\n\n"
-            "源服务镜像 chrplus/meow-sources:2.2.3 自带 5 个默认仓（肥猫、脚本源、18no、Fndepot、aiwex），"
-            "不挂文件即可导入；猫源 .js.md5、自己的 config.all.json、drpy .js/.py、Park / HGhubX / HPP、"
-            "苹果 CMS 直连也都能导。\n\n"
-            "导入步骤与换仓：{doc:guide/source-pack.md}"
+            "导入步骤：{doc:guide/source-pack.md}"
         ),
-        docs=("guide/source-pack.md", "ecosystem/source-service.md"),
+        docs=("guide/source-pack.md",),
         direct=True,
     ),
     Intent(
@@ -295,9 +287,7 @@ INTENTS: tuple[Intent, ...] = (
         answer=(
             "所有端入口相同：设置 →「搜索与源」→ 填配置地址 → 点「读取」→ "
             "选切换/并入 → 点「确认导入」。\n"
-            "现成聚合源（多仓索引）：https://upchr.github.io/meow-sources-hub/vod\n\n"
-            "打开后挑一个仓点「切到这个仓」再导入，同一时刻只有一个仓生效；\n"
-            "Pages 打不开用 raw：https://raw.githubusercontent.com/upchr/meow-sources-hub/main/docs/vod-raw\n\n"
+            "猫窝不提供源，也不提供盗版内容；配置地址 / 源包请自行准备，不要使用或传播盗版源。\n\n"
             "完整步骤和导入后自检：{doc:guide/source-pack.md}"
         ),
         docs=("guide/source-pack.md", "guide/faq.md"),

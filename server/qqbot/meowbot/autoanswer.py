@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import intents, llm, media
+from .payload import msg_idx, reference
 
 log = logging.getLogger("meowbot.autoanswer")
 
@@ -85,10 +86,32 @@ CLARIFY_TEXT = (
     "（比如更新、安装或某个功能），或者直接 @我，我按你的端帮你查。"
 )
 
+_EMOJI_TAG_RE = re.compile(r"</?(?:face(?:Type|Id)?|emoji|sticker)[^>]*>", re.I)
+_TEXT_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+
+
 def _clean(text) -> str:
-    # @ 提及在正文里是 <@openid>，不进问题文本，避免 32 位 id 进检索/日志。
+    # @ 提及和 QQ 表情/贴纸标签不进问题文本，也避免表情标签被当成正文长度。
     raw = re.sub(r"<@[^>]+>", " ", str(text or ""))
+    raw = _EMOJI_TAG_RE.sub(" ", raw)
     return " ".join(raw.replace("\u3000", " ").split())
+
+
+def _has_text(text: str) -> bool:
+    """清洗后是否还有真正的文字（纯表情、贴纸、标点不算）。"""
+    return bool(_TEXT_RE.search(text or ""))
+
+
+def _reply_to_candidate(data, candidate: Candidate) -> bool:
+    """这条消息是否引用了待回答的那条提问（兼容 message_id 与 msg_idx 两种形状）。"""
+    ref_id, ref_idx = reference(data)
+    if ref_id and ref_id == candidate.mid:
+        return True
+    if ref_idx:
+        idx = msg_idx(candidate.raw)
+        if idx and ref_idx == idx:
+            return True
+    return False
 
 
 _ONLY_WORKS_RE = re.compile(r"只有.{1,40}(?:能|可以|可用|正常)")
@@ -726,7 +749,7 @@ class AutoAnswerer:
     # -- 观察与取消 ---------------------------------------------------------
 
     def observe(self, group: str, data: dict) -> None:
-        """每条群消息都过一遍：延迟窗口内有人接话就取消。"""
+        """每条群消息都过一遍：延迟窗口内只有真人实质接话才取消。"""
         with self._lock:
             candidate = self._pending.get(group)
         if not candidate:
@@ -738,21 +761,23 @@ class AutoAnswerer:
         if author == "bot":
             return
         text = _clean((data or {}).get("content"))
+        # 提问者又 @bot：即使只发了 @ 也要取消等待，让 @ 问答路径接手。
+        for item in (data or {}).get("mentions") or []:
+            if isinstance(item, dict) and item.get("is_you") and author == candidate.user:
+                self._cancel(group, "bot_mentioned")
+                return
+        # 纯表情 / 贴纸 / 标点不算“有人接话”，避免 👍 之类误打断。
+        if not _has_text(text):
+            return
         if author and self.settings.is_privileged(group, author):
             self._cancel(group, "admin_replied")
             return
-        if candidate.user in mentioned_members(data):
+        if candidate.user in mentioned_members(data) or _reply_to_candidate(data, candidate):
             self._cancel(group, "someone_replied")
             return
         if author == candidate.user and any(word in text for word in SOLVED_WORDS):
             self._cancel(group, "solved")
             return
-        for item in (data or {}).get("mentions") or []:
-            if isinstance(item, dict) and item.get("is_you") and author == candidate.user:
-                self._cancel(group, "bot_mentioned")
-                return
-        if len(text) >= 15 and not (candidate.followup and author == candidate.user):
-            self._cancel(group, "someone_replied")
 
     def _session_key(self, group: str, user: str) -> str:
         # 与 @ 问答共用同一会话策略：member/ member_context 按人，group 全群共享；auto 只读不写。

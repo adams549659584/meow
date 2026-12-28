@@ -13,6 +13,7 @@ from meowbot import intents, llm  # noqa: E402
 from meowbot.config import Config  # noqa: E402
 from meowbot.engine import Engine  # noqa: E402
 from meowbot.facts import Facts  # noqa: E402
+from meowbot.policy import is_source_request  # noqa: E402
 from meowbot.retrieve import DocStore  # noqa: E402
 from meowbot.session import Sessions  # noqa: E402
 
@@ -108,24 +109,43 @@ class IntentMatchTest(unittest.TestCase):
         self.assertFalse(intents.match("遥控器按了没反应").direct)
         self.assertFalse(intents.match("更新后我的源地址都不见了").direct)
 
-    def test_source_get_question_hits_hub_answer(self):
+    def test_source_request_policy_refuses_without_hub(self):
         config = Config.from_env(require_credentials=False)
         facts = Facts(config.group_no, config.site_base, config.version)
-        answer = facts.answer("哪里获取源")
-        self.assertIsNotNone(answer)
-        self.assertIn("meow-sources-hub/vod", answer)
-        self.assertIn("当前 9 个仓", answer)
-        self.assertIn("/live-web", answer)
+        for q in ("哪里获取源", "求源", "有源吗", "谁有源包分享一下", "聚合源地址是什么", "源地址发我", "推荐几个源"):
+            answer = facts.answer(q)
+            self.assertIsNotNone(answer, q)
+            self.assertIn("不提供源", answer, q)
+            self.assertIn("不提供盗版内容", answer, q)
+            self.assertIn("不要在群内讨论求源", answer, q)
+            self.assertNotIn("meow-sources-hub", answer, q)
+            self.assertNotIn("chrplus/meow-sources", answer, q)
+            self.assertNotIn("http://", answer, q)
+            self.assertNotIn("https://", answer, q)
+            self.assertTrue(is_source_request(q), q)
 
-    def test_source_catalog_lists_current_builtin_and_hub(self):
+    def test_source_request_policy_does_not_catch_technical_questions(self):
+        for q in (
+            "怎么导入源包",
+            "导入源包失败怎么办",
+            "导入源包后没有站点",
+            "源站被墙，代理怎么配",
+            "聚合源导入后为什么不是全部仓",
+            "源包格式是什么",
+        ):
+            self.assertFalse(is_source_request(q), q)
+
+    def test_source_catalog_lists_current_builtin_without_hub(self):
         config = Config.from_env(require_credentials=False)
         hit = intents.match("目前已知的源有哪些")
         self.assertIsNotNone(hit)
         self.assertTrue(hit.direct)
         self.assertEqual(hit.name, "source_catalog")
         answer = intents.render(hit, config)
-        for text in ("红果短剧", "哔哩哔哩", "当前 9 个仓", "559", "/live-web", "meow-sources-hub/vod"):
+        for text in ("不提供源", "红果短剧", "哔哩哔哩"):
             self.assertIn(text, answer)
+        for text in ("meow-sources-hub", "chrplus/meow-sources", "9 个仓", "559", "/live-web"):
+            self.assertNotIn(text, answer)
         self.assertEqual(intents.match("导入源包后没有站点").name, "source_issue")
 
     def test_fault_cast_subtitle_danmaku_do_not_hit_direct(self):
@@ -171,13 +191,18 @@ class EngineIntentTest(unittest.TestCase):
         ):
             install = self.engine.answer("g", "u", "怎么安装应用")
             source = self.engine.answer("g", "u", "怎么导入源")
+            policy = self.engine.answer("g", "u", "求源")
         self.assertEqual(install.meta["status"], "intent")
         self.assertEqual(install.meta["intent"], "install_generic")
         self.assertIn("guide/quick-start.html", install.text)
         self.assertIn("reference/downloads.html", install.text)
         self.assertEqual(source.meta["status"], "intent")
-        self.assertIn("meow-sources-hub/vod", source.text)
+        self.assertNotIn("meow-sources-hub/vod", source.text)
+        self.assertIn("不提供源", source.text)
         self.assertIn("guide/source-pack.html", source.text)
+        self.assertEqual(policy.meta["status"], "policy")
+        self.assertIn("不提供源", policy.text)
+        self.assertNotIn("meow-sources-hub", policy.text)
 
     def test_new_faq_directs_do_not_call_model(self):
         with patch("meowbot.engine.llm.ask", side_effect=AssertionError("不应调模型")), patch(
