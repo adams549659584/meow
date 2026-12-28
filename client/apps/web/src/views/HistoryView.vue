@@ -17,6 +17,7 @@ import { confirmDialog } from '@/composables/useConfirm'
 import { isScoreRemarks } from '@/utils/remarks'
 import { groupByDay } from '@/utils/historyGroup'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
+import { isPrivate } from '@/stores/privacy'
 
 /**
  * `embedded`：被「我的」页当成一个分区渲染（2026-11-12）。
@@ -58,6 +59,7 @@ function siteMissing(key: string): boolean {
 const siteOptions = computed(() => {
   const m = new Map<string, { key: string; name: string; count: number }>()
   for (const it of items.value) {
+    if (isPrivate(it.site, it.vod_id)) continue
     const k = String(it.site || '')
     if (!k) continue
     const cur = m.get(k)
@@ -68,9 +70,10 @@ const siteOptions = computed(() => {
 })
 
 /** 筛选后的历史（分组、统计都基于它） */
-const shownItems = computed(() =>
-  siteFilter.value ? items.value.filter((it) => String(it.site) === siteFilter.value) : items.value,
-)
+const shownItems = computed(() => {
+  const visible = items.value.filter((it) => !isPrivate(it.site, it.vod_id))
+  return siteFilter.value ? visible.filter((it) => String(it.site) === siteFilter.value) : visible
+})
 
 /*
  * 海报列数与首页/收藏/片库走同一套算法（2026-11-17 用户报「移动端横屏

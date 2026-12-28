@@ -18,6 +18,7 @@
  */
 
 import { getPrefs } from './prefs'
+import { canRecord } from './recordPolicy'
 import { clearWatchSnapshots, deleteWatchSnapshot } from './watchSnapshot'
 // 删除要把远端那份也删掉，否则下一次启动的并集合并会把它拉回来（见下方墓碑）。
 // api 只在类型层依赖本模块（`import type { HistoryItem }`），运行期无循环。
@@ -260,6 +261,7 @@ function dropTombstoneFor(site: string, vodId: string) {
 
 /** 记录一次观看。同一部影片只保留最新一条，且不会丢掉已有进度。 */
 export function pushHistory(item: HistoryInput, opts: { notify?: boolean } = {}) {
+  if (!canRecord()) return
   const list = listHistory()
   // 重新记录 = 这条不再处于"已删除"状态
   dropTombstoneFor(item.site, item.vod_id)
@@ -283,6 +285,7 @@ export function saveProgress(
   progress: { pos: number; dur: number; flag?: string; ep?: string; epUrl?: string },
   opts: { notify?: boolean } = {},
 ): void {
+  if (!canRecord()) return
   const pos = Number(progress.pos)
   if (!Number.isFinite(pos) || pos < 0) return
   const list = listHistory()
@@ -426,6 +429,7 @@ export function clearProgress(
   key: { site: string; vod_id: string },
   opts: { notify?: boolean } = {},
 ): void {
+  if (!canRecord()) return
   // 进度清掉时一并丢弃旧画面快照：下次从头看不该还显示上一次看到一半的截图
   deleteWatchSnapshot(key.site, key.vod_id)
   const list = listHistory()
@@ -442,7 +446,27 @@ export function clearProgress(
   }
 }
 
+/**
+ * 无痕开启时撤回"刚点进详情自动建的无进度历史"。
+ *
+ * <p>只删本次浏览新产生的空条目：已有进度/观看记录不动，也不写墓碑——
+ * 这类条目本来就没有进度，后端 state 里不会存它，无需远端删除。
+ */
+export function removeFreshHistoryVisit(site: string, vodId: string, maxAgeMs = 30 * 60_000): boolean {
+  if (!site || !vodId) return false
+  const list = listHistory()
+  const idx = list.findIndex((x) => x.site === site && x.vod_id === vodId)
+  if (idx < 0) return false
+  const it = list[idx]
+  if (typeof it.pos === 'number' || it.ep_at) return false
+  if (it.at && Date.now() - it.at > maxAgeMs) return false
+  list.splice(idx, 1)
+  persist(list, { notify: false })
+  return true
+}
+
 export function removeHistory(site: string, vodId: string) {
+  if (!canRecord()) return
   deleteWatchSnapshot(site, vodId)
   persist(listHistory().filter((x) => !(x.site === site && x.vod_id === vodId)))
   // 只删本地的话，下一次启动的并集合并又会把它拉回来
@@ -451,6 +475,7 @@ export function removeHistory(site: string, vodId: string) {
 }
 
 export function clearHistory() {
+  if (!canRecord()) return
   clearWatchSnapshots()
   persist([])
   /*

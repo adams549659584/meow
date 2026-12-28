@@ -35,6 +35,8 @@ import {
   type HistoryItem,
 } from './history'
 import { listFavorites } from './favorites'
+import { isPrivate } from './privacy'
+import { canRecord } from './recordPolicy'
 import { exportSearchHistory, importSearchHistory, listSearchHistory } from './searchHistory'
 
 /** 保留多少份设置快照 */
@@ -236,7 +238,8 @@ export async function pushHistory(apiBase: string): Promise<{ count: number }> {
   await ensureDir(apiBase, cfg)
   const remote = dropTombstoned(await fetchRemoteHistory(apiBase, cfg))
   if (remote.length) restoreHistoryFrom(remote, { notify: false })
-  const items = listHistory()
+  // 私密历史不参与跨端同步（也不写入远端备份）
+  const items = listHistory().filter((x) => !isPrivate(x.site, x.vod_id))
   const payload = JSON.stringify({ version: 2, exportedAt: Date.now(), items })
   const r = await davCall(apiBase, cfg, 'PUT', '/history.json', payload)
   if (!r.ok) throw new Error(`上传历史失败：${reason(r)}`)
@@ -416,7 +419,11 @@ export async function createSnapshot(
   await ensureDir(apiBase, cfg)
   await ensureDir(apiBase, cfg, '/backups')
 
-  const backup = makeBackup(listHistory(), exportSearchHistory(), listFavorites())
+  const backup = makeBackup(
+    listHistory().filter((x) => !isPrivate(x.site, x.vod_id)),
+    exportSearchHistory(),
+    listFavorites().filter((x) => !isPrivate(x.site, x.vod_id)),
+  )
   const content = JSON.stringify(backup)
 
   // 与最新快照比较，相同则跳过。历史每次都在变，只比 prefs + 搜索词，
@@ -586,6 +593,7 @@ let uploadTimer: number | undefined
 
 /** 标记本地有变更，防抖后自动同步 */
 export function scheduleUpload(apiBase: string, delayMs = 5000): void {
+  if (!canRecord()) return
   const cfg = getWebdav()
   if (!cfg.enabled || !cfg.url) return
   clearTimeout(uploadTimer)
@@ -742,6 +750,7 @@ export async function withSyncStatus<T>(
 
 /** 立即把待发的变更发出去（页面隐藏时用） */
 export function flushUpload(apiBase: string): void {
+  if (!canRecord()) return
   const cfg = getWebdav()
   if (!cfg.enabled || !cfg.url) return
   if (uploadTimer === undefined) return

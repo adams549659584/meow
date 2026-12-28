@@ -10,6 +10,7 @@ import {
   parsePlayLines,
   prefetchDanmaku,
   proxyImage,
+  removeStateFavorite,
   startSearch,
 } from '@/api'
 import { getReusableSearchSession } from '@/api/searchSession'
@@ -38,6 +39,7 @@ import {
 } from '@/api/bili'
 import type { Candidate, SearchGroup, VodItem } from '@/api/types'
 import { isFavorite, toggleFavorite } from '@/stores/favorites'
+import { isPrivate as isPrivateEntry, privacyPinSet, togglePrivate } from '@/stores/privacy'
 import {
   consumeNewEpisodes,
   recordUpdateHit,
@@ -53,6 +55,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
 import { haptic } from '@/utils/haptic'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
+import { currentSeasonNo, hasMultipleSeasons, sortedSeasons } from '@/utils/seriesQueue'
 import { isFnosAppWebView } from '@/compat/shell'
 import { resolveDirectDanmakuTarget } from '@/utils/hongguoDanmaku'
 import { useAmbient } from '@/composables/useAmbient'
@@ -79,6 +82,18 @@ const id = route.params.id as string
 useReturnRestore(`detail:${site}:${id}`, { ready: () => !loading.value && !!item.value, waitMs: 4000 })
 
 const item = ref<VodItem | null>(null)
+/** 源明确返回的多季列表（B 站 PGC 等）；无元数据时为空，不显示季签 */
+const seriesSeasons = computed(() => {
+  const s = item.value?.vod_series
+  if (!hasMultipleSeasons(s)) return []
+  const cur = currentSeasonNo(s, item.value?.vod_id || String(route.params.id || ''))
+  return sortedSeasons(s).map((x) => ({ ...x, current: Number(x.season_no) === cur }))
+})
+function openSeason(s: { site?: string; vod_id: string }) {
+  const targetSite = s.site || site
+  if (targetSite === site && s.vod_id === (item.value?.vod_id || String(route.params.id || ''))) return
+  void router.push({ name: 'detail', params: { site: targetSite, id: s.vod_id } })
+}
 const lines = ref<Array<{ name: string; episodes: Array<{ name: string; url: string }> }>>([])
 const activeLine = ref(0)
 const loading = ref(true)
@@ -1141,6 +1156,29 @@ function onToggleFavorite() {
   haptic(12)
 }
 
+/** 私密标记（仅本机）：进入私密空间解锁后可见，普通收藏/历史与同步都排除 */
+const privateFlag = computed(() => isPrivateEntry(site, item.value?.vod_id || id))
+function onTogglePrivate() {
+  const v = item.value
+  if (!v) return
+  const vid = v.vod_id || id
+  const next = !privateFlag.value
+  if (next && !favorited.value) {
+    // 设为私密时顺手收藏：否则私密空间里找不到它（历史会随浏览写入）
+    favorited.value = toggleFavorite({
+      site,
+      vod_id: vid,
+      vod_name: v.vod_name || '',
+      vod_pic: v.vod_pic || '',
+      vod_remarks: v.vod_remarks || '',
+    })
+  }
+  togglePrivate(site, vid, next)
+  // 设为私密后从后端收藏同步通道移除（旧通道可能已有远端副本）
+  if (next) void removeStateFavorite(site, vid).catch(() => {})
+  haptic(12)
+}
+
 /**
  * 详情会话缓存（2026-11-30 性能批）。
  *
@@ -2108,6 +2146,18 @@ onBeforeUnmount(() => {
             自上次看新增 {{ newEps.count }} 集
           </div>
 
+          <div v-if="seriesSeasons.length" class="mt-2 flex flex-wrap items-center gap-1.5 max-sm:mt-2">
+            <span class="text-xs text-ink-3">季：</span>
+            <button
+              v-for="s in seriesSeasons"
+              :key="(s.site || site) + '|' + s.vod_id"
+              class="hit-44 rounded-full px-2.5 py-1 text-xs transition"
+              :class="s.current ? 'bg-accent text-on-accent' : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'"
+              :title="s.title || `第 ${s.season_no} 季`"
+              @click="openSeason(s)"
+            >{{ s.title || `第 ${s.season_no} 季` }}</button>
+          </div>
+
           <div class="surface-1 mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel px-3 py-2 text-sm text-ink-3 max-sm:mt-2 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:text-[13px]">
             <!-- 评分（2026-11-30）：豆瓣原生源单独下发 vod_score，CMS 源配置里带就显示 -->
             <span
@@ -2282,6 +2332,22 @@ onBeforeUnmount(() => {
                 <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" />
               </svg>
               {{ favorited ? '已收藏' : '收藏' }}
+            </button>
+
+            <!-- 私密标记：仅本机 + 需先在私密空间设置 PIN；普通列表与同步都排除 -->
+            <button
+              v-if="privacyPinSet"
+              class="flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition"
+              :class="privateFlag ? 'bg-accent/15 text-accent hover:bg-accent/25' : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'"
+              :aria-pressed="privateFlag"
+              :title="privateFlag ? '取消私密标记' : '设为私密（仅本机可见，不跨端同步）'"
+              @click="onTogglePrivate"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="5" y="11" width="14" height="9" rx="2" />
+                <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+              </svg>
+              {{ privateFlag ? '已设为私密' : '设为私密' }}
             </button>
 
             <!--

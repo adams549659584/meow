@@ -68,4 +68,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Controls",
     # B4 8 向缩放：ReleaseCapture + WM_NCLBUTTONDOWN
     "Win32_UI_Input_KeyboardAndMouse",
+    # 外部播放器：ShellExecuteW 用系统默认程序打开媒体地址
+    "Win32_UI_Shell",
 ] }

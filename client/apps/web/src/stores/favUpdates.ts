@@ -12,6 +12,8 @@
  * 「打开收藏页/首页时顺手查一次」，用户能感知到的场景也就这些。
  */
 
+import { canRecord } from './recordPolicy'
+
 const KEY = 'meow.fav.remarks'
 /** 两次全量检查的最小间隔。太频繁会被源站限流。 */
 const CHECK_INTERVAL_MS = 6 * 3600_000
@@ -110,6 +112,7 @@ export function keyOf(site: string, vodId: string): string {
  * 最新值——那会让更新提醒永远不触发。
  */
 export function rememberRemarks(site: string, vodId: string, remarks: string): void {
+  if (!canRecord()) return
   const st = load()
   const k = keyOf(site, vodId)
   if (st.seen[k] !== undefined) return
@@ -124,6 +127,7 @@ export function rememberRemarks(site: string, vodId: string, remarks: string): v
  * 下次不该再提醒同一件事。
  */
 export function markSeen(site: string, vodId: string, remarks: string): void {
+  if (!canRecord()) return
   const st = load()
   const k = keyOf(site, vodId)
   st.seen[k] = remarks || ''
@@ -143,6 +147,7 @@ export function markSeen(site: string, vodId: string, remarks: string): void {
  * 否则下一轮检查又会把这些部全报成"有更新"。
  */
 export function markAllSeen(): number {
+  if (!canRecord()) return 0
   const st = load()
   const n = Object.keys(st.hits).length
   for (const [k, latest] of Object.entries(st.hits)) {
@@ -163,6 +168,7 @@ export function markAllSeen(): number {
  * @returns 被清掉的条数
  */
 export function resetUpdates(): number {
+  if (!canRecord()) return 0
   const st = load()
   const n = Object.keys(st.hits).length
   st.hits = {}
@@ -179,6 +185,7 @@ export function resetUpdates(): number {
  * 但提醒要不要消（hits）由"用户是否真的去看了"决定，不归详情页管。
  */
 export function updateBaseline(site: string, vodId: string, remarks: string): void {
+  if (!canRecord()) return
   const st = load()
   st.seen[keyOf(site, vodId)] = remarks || ''
   save(st)
@@ -192,6 +199,7 @@ export function updateBaseline(site: string, vodId: string, remarks: string): vo
  * 收藏页对不上。
  */
 export function recordUpdateHit(site: string, vodId: string, latest: string): void {
+  if (!canRecord()) return
   const st = load()
   st.hits[keyOf(site, vodId)] = latest || ''
   save(st)
@@ -271,6 +279,7 @@ export function pendingUpdateCount(): number {
 
 /** 保存本轮检查命中的更新（整体替换：没命中的旧记录应当消失）。 */
 export function saveHits(hits: Record<string, string>): void {
+  if (!canRecord()) return
   const st = load()
   st.hits = hits
   save(st)
@@ -366,6 +375,7 @@ export function shouldCheck(): boolean {
 
 /** 记一次全量检查的时间（避免短时间内重复打源站）。 */
 export function markChecked(): void {
+  if (!canRecord()) return
   const st = load()
   st.at = Date.now()
   save(st)

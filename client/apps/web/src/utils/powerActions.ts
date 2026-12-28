@@ -63,6 +63,9 @@ export const POWER_ACTION_LABEL: Record<PowerAction, string> = {
 /** 倒计时档位（分钟）；1 分钟档留给验证与"马上收工"场景。 */
 export const POWER_TIMER_MINUTES = [0, 1, 15, 30, 60, 90] as const
 
+/** 按集数定时档位（集）。0 在 UI 里复用为「关闭定时」。 */
+export const POWER_TIMER_EPISODES = [0, 1, 2, 3, 5, 10] as const
+
 /** 便捷：当前形态下的默认动作（组件用一次）。 */
 export function currentDefaultPowerAction(): PowerAction {
   return defaultPowerAction(currentShell(), formOf())

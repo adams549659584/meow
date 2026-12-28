@@ -31,6 +31,7 @@ import {
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSiteName } from '@/composables/useSiteName'
 import { useAppStore } from '@/stores/app'
+import { isPrivate } from '@/stores/privacy'
 
 /** `embedded`：被「我的」页当成一个分区渲染（2026-11-12），见 HistoryView 同名字段 */
 const props = defineProps<{ embedded?: boolean }>()
@@ -106,7 +107,8 @@ async function refreshFavoriteCover(it: FavoriteItem, done?: () => void): Promis
 }
 
 const sortedItems = computed(() => {
-  const arr = [...items.value]
+  // 私密条目只在私密空间解锁后展示，普通收藏列表始终排除
+  const arr = items.value.filter((it) => !isPrivate(it.site, it.vod_id))
   if (sortBy.value === 'name') {
     arr.sort((a, b) => String(a.vod_name || '').localeCompare(String(b.vod_name || ''), 'zh'))
   } else {
@@ -125,8 +127,9 @@ function toggleSelect(it: FavoriteItem) {
 }
 
 function selectAll() {
-  if (selected.value.size === items.value.length) selected.value = new Set()
-  else selected.value = new Set(items.value.map(favKey))
+  const visible = sortedItems.value
+  if (selected.value.size === visible.length) selected.value = new Set()
+  else selected.value = new Set(visible.map(favKey))
 }
 
 function exitSelect() {

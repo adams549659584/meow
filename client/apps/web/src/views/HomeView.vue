@@ -23,6 +23,7 @@ import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport } from '@/compat/deviceForm'
+import { formOf } from '@/compat/deviceProfile'
 import { cleanIntro } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { normalizeFilterMap } from '@/utils/filterCache'
@@ -152,6 +153,10 @@ function preloadDistance(): number {
 }
 
 const site = computed(() => store.current)
+/** 沉浸式竖屏刷剧入口：手机/平板/窄桌面开放；TV 大屏保持详情页 + 遥控器 */
+const canShortFeed = computed(
+  () => !!site.value && formOf() !== 'tv-large' && (isHongguoKey(site.value) || isBiliSite.value),
+)
 /** 后端可用才渲染内容；离线时整块让位给 App 层的离线卡（避免双份错误） */
 const online = computed(() => store.online)
 /** 首屏启动中：显示骨架而不是空白（旧实现 site 为空时直接 return，连骨架都没有） */
@@ -1699,6 +1704,21 @@ watch(
       </EmptyState>
 
       <template v-else>
+    <!-- 沉浸式竖屏刷剧入口（仅手机/平板/桌面；TV 大屏不显示） -->
+    <div v-if="canShortFeed" class="mb-2 flex justify-end">
+      <button
+        type="button"
+        class="flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-3 py-1 text-xs font-medium text-accent transition hover:bg-accent/20"
+        title="竖屏沉浸刷短剧：上下滑切作品，播放中上滑下一集 / 下滑上一集"
+        @click="router.push({ name: 'shortPlay', params: { site } })"
+      >
+        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="m7 15 5 5 5-5M7 9l5-5 5 5" />
+        </svg>
+        沉浸刷剧
+      </button>
+    </div>
+
     <!-- 第一行：源站返回的分类 -->
     <!--
       手机：分类胶囊吸顶（2026-11-05 用户要求，和设置页的分区胶囊同一套）。

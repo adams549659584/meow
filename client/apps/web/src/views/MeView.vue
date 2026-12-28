@@ -83,8 +83,20 @@ useSwipeTabs(rootEl, {
 
 <template>
   <div ref="rootEl" class="mx-auto max-w-[1600px] px-6 py-6 max-sm:px-3 max-sm:py-4">
-    <!-- 分段控件：44px 高，拇指区；片库页签的导航语义见 MeTabs 组件注释 -->
-    <MeTabs :active="tab" />
+    <div class="mb-1 flex items-center gap-2">
+      <div class="min-w-0 flex-1">
+        <!-- 分段控件：44px 高，拇指区；片库页签的导航语义见 MeTabs 组件注释 -->
+        <MeTabs :active="tab" />
+      </div>
+      <button
+        type="button"
+        class="shrink-0 rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition hover:border-accent/40 hover:text-accent"
+        title="PIN 门禁的私密收藏/历史（仅本机）"
+        @click="router.push({ name: 'privateSpace' })"
+      >
+        🔒 私密空间
+      </button>
+    </div>
 
     <HistoryView v-if="tab === 'history'" embedded />
     <FavoritesView v-else embedded />

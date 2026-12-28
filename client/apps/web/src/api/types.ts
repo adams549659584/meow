@@ -58,6 +58,22 @@ export interface HomeClass {
   type_name: string
 }
 
+export interface SeriesSeason {
+  /** 缺省表示同站；跨站季关联目前只信任源明确给出的值 */
+  site?: string
+  vod_id: string
+  title?: string
+  /** 1 起的季序号；源没给时后端按官方顺序补 */
+  season_no?: number
+}
+
+export interface SeriesInfo {
+  series_id?: string
+  /** 当前季序号（1 起） */
+  season_no?: number
+  seasons?: SeriesSeason[]
+}
+
 export interface VodItem {
   vod_id: string
   vod_name: string
@@ -94,6 +110,8 @@ export interface VodItem {
   bili_duration?: string
   bili_view_at?: number
   bili_add_at?: number
+  /** 源明确给出的多季关系（B 站 PGC 等）；没有就不显示、不猜季 */
+  vod_series?: SeriesInfo
 }
 
 export interface HomeResult {
@@ -164,6 +182,8 @@ export interface PlayResult {
   highlights?: Array<{ from: number; to: number; content?: string }>
   /** B 站官方 pbp 高能曲线（每 stepSec 秒一个弹幕趋势采样值） */
   energy?: { stepSec: number; values: number[] }
+  /** 下一季/多季元数据（仅源明确返回时下发；旧端忽略） */
+  series?: SeriesInfo
 }
 
 /** 解析后的播放线路 */

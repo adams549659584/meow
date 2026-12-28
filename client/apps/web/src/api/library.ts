@@ -292,9 +292,14 @@ export interface MediaProbeResult {
    *  多数盒子硬解的共同盲区，分配层据此直接走转码（2026-11-23 片库实报）。 */
   pixfmt?: string
   channels?: number
-  /** 后端 ffprobe 补：源文件里是否真的存在视频/音频轨（老后端可能没有这两个字段）。 */
+  /** 后端 ffprobe 补：源文件里是否真的存在视频/音频轨（老后端可能没有这些字段）。 */
   hasVideo?: boolean
   hasAudio?: boolean
+  /** 播放诊断扩展（老后端没有 → 不显示，不影响播放） */
+  audioTracks?: number
+  hdr?: string
+  dolby?: string
+  colorTransfer?: string
   width?: number
   height?: number
   duration?: number

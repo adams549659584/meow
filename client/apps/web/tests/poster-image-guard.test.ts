@@ -68,8 +68,8 @@ describe('海报获取稳定性根因防护', () => {
 
   it('只解析 @Referer/@User-Agent 尾巴，保留 URL 自身合法的 @', () => {
     expect(api).toContain('private static int imageHeaderMarker')
-    expect(api).toContain('lower.indexOf("@referer=")')
-    expect(api).toContain('lower.indexOf("@user-agent=")')
+    expect(api).toContain('for (String marker : new String[]{"@referer=", "@user-agent=", "@accept=", "@meow-image-decrypt="})')
+    expect(api).toContain('lower.indexOf(marker)')
     expect(api).not.toContain("int at = raw.indexOf('@')")
   })
 

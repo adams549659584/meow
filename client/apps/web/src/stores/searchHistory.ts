@@ -8,6 +8,8 @@
  * 换台设备也能看到自己常搜的词。
  */
 
+import { canRecord } from './recordPolicy'
+
 const KEY = 'meow.search.history'
 const MAX = 20
 
@@ -41,6 +43,7 @@ export function listSearchHistory(): string[] {
 
 /** 记录一次搜索。重复词提到最前，不再新增一条。 */
 export function addSearchHistory(word: string): string[] {
+  if (!canRecord()) return read()
   const w = word.trim()
   if (!w) return read()
   const rest = read().filter((x) => x !== w)
