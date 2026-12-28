@@ -186,11 +186,61 @@ function getInstance(key) {
 
 // ───────────────────────────────────────────── CatVod 映射
 
-function toVod(item) {
+/**
+ * 图片源级请求头 / 解密参数随 cover URL 透传给后端图片代理。
+ *
+ * Park 源把防盗链 Referer、Accept 和 AES-CBC 解密参数放在源定义的
+ * `imageHeaders` / `imageNetwork.origin` / `imageDecrypt` 里；引擎不能在这里
+ * 直接拉图（iOS/TV 的字节流要经过应用图片代理统一嗅探、缓存和 SSRF 校验），
+ * 所以沿用 CatVod 的 `@Referer=` 尾巴约定，把参数附加到 vod_pic。
+ */
+function imageHeaderValue(v) {
+  return String(v == null ? '' : v).replace(/[\r\n]/g, '').replace(/@/g, '%40').trim()
+}
+
+function utf8Hex(v) {
+  return Buffer.from(String(v), 'utf8').toString('hex')
+}
+
+function imageSuffix(inst) {
+  if (!inst) return ''
+  const headers = inst.imageHeaders && typeof inst.imageHeaders === 'object' ? inst.imageHeaders : {}
+  const find = (name) => {
+    const hit = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase())
+    return hit ? imageHeaderValue(headers[hit]) : ''
+  }
+  let referer = find('Referer')
+  if (!referer && inst.imageNetwork && inst.imageNetwork.origin) {
+    // 浏览器模式下图片请求与页面同源；缺省 Referer 用页面 origin，符合真实浏览器的行为
+    referer = imageHeaderValue(String(inst.imageNetwork.origin).replace(/\/+$/, '') + '/')
+  }
+  const ua = find('User-Agent')
+  const accept = find('Accept')
+  const dec = inst.imageDecrypt && typeof inst.imageDecrypt === 'object' ? inst.imageDecrypt : null
+  let suffix = ''
+  if (referer) suffix += '@Referer=' + referer
+  if (ua) suffix += '@User-Agent=' + ua
+  if (accept) suffix += '@Accept=' + accept
+  if (dec && String(dec.type || '').toLowerCase() === 'aes-cbc' && dec.key && dec.iv) {
+    suffix += '@Meow-Image-Decrypt=aes-cbc:' + utf8Hex(dec.key) + ':' + utf8Hex(dec.iv)
+  }
+  return suffix
+}
+
+function decorateImageUrl(url, inst) {
+  const raw = String(url || '').trim()
+  if (!raw || !/^https?:\/\//i.test(raw)) return raw
+  const lower = raw.toLowerCase()
+  if (lower.includes('@meow-image-decrypt=')) return raw
+  const suffix = imageSuffix(inst)
+  return suffix ? raw + suffix : raw
+}
+
+function toVod(item, inst) {
   return {
     vod_id: String(item.id),
     vod_name: String(item.title || item.id),
-    vod_pic: String(item.cover || ''),
+    vod_pic: decorateImageUrl(item.cover || '', inst),
     vod_remarks: item.views ? String(item.views) : '',
     vod_content: String(item.description || ''),
     vod_actor: (item.authors || []).join(','),
@@ -202,11 +252,11 @@ function toVod(item) {
   }
 }
 
-function feedList(items) {
+function feedList(items, inst) {
   const out = []
   for (const it of items || []) {
     if (it && it.id != null) itemCache.set(String(it.id), it)
-    out.push(toVod(it))
+    out.push(toVod(it, inst))
   }
   return out
 }
@@ -248,7 +298,7 @@ async function dispatch(inst, action, body) {
       const key = inst.defaultFeed || (feeds[0] && feeds[0].key)
       if (key) {
         const res = await inst.feed(key, { page: 1, options: defaultOptions(inst) })
-        list = feedList(res.items)
+        list = feedList(res.items, inst)
       }
     } catch (_) {
       /* 首页列表失败不影响分类返回 */
@@ -266,7 +316,7 @@ async function dispatch(inst, action, body) {
       pagecount: res.hasNext ? pg + 1 : pg,
       limit: (res.items || []).length,
       total: res.hasNext ? (pg + 1) * 20 : (pg - 1) * 20 + (res.items || []).length,
-      list: feedList(res.items),
+      list: feedList(res.items, inst),
     }
   }
 
@@ -274,7 +324,7 @@ async function dispatch(inst, action, body) {
     const keyword = String(b.wd || b.key || '')
     const pg = Math.max(1, parseInt(String(b.pg || b.page || '1'), 10) || 1)
     const res = await inst.search({ keyword, page: pg, filters: b.filters || {} })
-    return { list: feedList(res.items) }
+    return { list: feedList(res.items, inst) }
   }
 
   if (action === 'detail') {
@@ -285,7 +335,7 @@ async function dispatch(inst, action, body) {
     const id = ids[0]
     const d =
       typeof inst.detail === 'function' ? await inst.detail(id) : itemCache.get(id) || { id }
-    const vod = toVod(d)
+    const vod = toVod(d, inst)
     // 播放地址在 videos() 里；detail 阶段先取一次，play 时优先用缓存
     let playUrl = ''
     try {
