@@ -20779,6 +20779,9 @@ public class ApiServer {
         return c;
     }
 
+    private static final String IMAGE_ACCEPT_DEFAULT =
+            "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5";
+
     /**
      * 图片上游请求头统一在这里补，避免新分支漏掉某一项。
      *
@@ -20786,13 +20789,14 @@ public class ApiServer {
      * 后的字节，而 HttpURLConnection 不会替我们解压；直接按图片魔数嗅探会得到
      * “未知格式”，整张海报被判失败。请求明文传输由我们自己决定收什么，最稳。
      */
-    private static void setImageRequestHeaders(HttpURLConnection c, String referer, String ua) {
+    private static void setImageRequestHeaders(HttpURLConnection c, String referer, String ua, String accept) {
         c.setRequestProperty("User-Agent", ua);
         if (referer != null) c.setRequestProperty("Referer", referer);
         // ★ 绝不能声明 avif：Chrome 85+ 才支持，而 TV 内核实测是 Chrome 66。
         //   原来的 image/avif,image/webp,... 会让腾讯图床返回 image/avif，
         //   老内核只看到一块占位图标。
-        c.setRequestProperty("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5");
+        String acceptValue = accept == null ? "" : accept.replace("\r", "").replace("\n", "").trim();
+        c.setRequestProperty("Accept", acceptValue.isEmpty() ? IMAGE_ACCEPT_DEFAULT : acceptValue);
         c.setRequestProperty("Accept-Encoding", "identity");
     }
 
@@ -20807,18 +20811,19 @@ public class ApiServer {
     }
 
     /**
-     * 找出 CatVod 约定的 {@code @Referer=} / {@code @User-Agent=} 尾巴起始位置。
+     * 找出 CatVod / Park 约定的图片尾巴起始位置。
      *
      * <p>不能简单用 {@code indexOf('@')}：合法 URL 的路径/查询里也会出现
      * {@code @}（CDN 的缩放参数、userinfo 等），一刀切会把好地址切成 404。
      */
     private static int imageHeaderMarker(String url) {
         String lower = url.toLowerCase(java.util.Locale.ROOT);
-        int referer = lower.indexOf("@referer=");
-        int ua = lower.indexOf("@user-agent=");
-        if (referer < 0) return ua;
-        if (ua < 0) return referer;
-        return Math.min(referer, ua);
+        int at = -1;
+        for (String marker : new String[]{"@referer=", "@user-agent=", "@accept=", "@meow-image-decrypt="}) {
+            int pos = lower.indexOf(marker);
+            if (pos >= 0 && (at < 0 || pos < at)) at = pos;
+        }
+        return at;
     }
 
     private static final int IMAGE_REDIRECT_MAX = 3;
@@ -20926,7 +20931,10 @@ public class ApiServer {
         String realUrl = cleaned;
         String referer = null;
         String ua = "Mozilla/5.0";
-        // 只解析 CatVod 约定的 @Referer= / @User-Agent= 尾巴；URL 本身里的 @ 保留。
+        String accept = null;
+        String imageDecrypt = null;
+        // 解析 CatVod 的 @Referer / @User-Agent 与 Park 的 @Accept / @Meow-Image-Decrypt；
+        // URL 本身里的 @ 保留（只在识别到已知尾巴标记时才截断）。
         int at = imageHeaderMarker(cleaned);
         if (at > 0) {
             realUrl = cleaned.substring(0, at).trim();
@@ -20935,9 +20943,11 @@ public class ApiServer {
                 int eq = part.indexOf('=');
                 if (eq < 0) continue;
                 String k = part.substring(0, eq).trim();
-                String v = part.substring(eq + 1).trim();
+                String v = part.substring(eq + 1).trim().replace("%40", "@");
                 if ("Referer".equalsIgnoreCase(k)) referer = v;
                 else if ("User-Agent".equalsIgnoreCase(k)) ua = v;
+                else if ("Accept".equalsIgnoreCase(k)) accept = v;
+                else if ("Meow-Image-Decrypt".equalsIgnoreCase(k)) imageDecrypt = v;
             }
         }
         if (realUrl.isEmpty()) {
@@ -21096,7 +21106,7 @@ public class ApiServer {
                             // 单个 IP 别等太久，不通就换；但绝不超过图片请求总预算
                             cand.setConnectTimeout(imgCt);
                             cand.setReadTimeout(Math.max(1, imageStepTimeout(deadlineAt, 15_000)));
-                            setImageRequestHeaders(cand, useReferer, ua);
+                            setImageRequestHeaders(cand, useReferer, ua, accept);
                             // 触发连接：连不上会抛，换下一个 IP
                             cand.getResponseCode();
                             c = cand;
@@ -21127,7 +21137,7 @@ public class ApiServer {
                             if (fbCt > 0) {
                                 fb.setConnectTimeout(fbCt);
                                 fb.setReadTimeout(Math.max(1, imageStepTimeout(deadlineAt, 15_000)));
-                                setImageRequestHeaders(fb, useReferer, ua);
+                                setImageRequestHeaders(fb, useReferer, ua, accept);
                                 fb.getResponseCode();
                                 c = fb;
                                 headersDone = true;
@@ -21186,7 +21196,7 @@ public class ApiServer {
                     }
                     c.setConnectTimeout(singleCt);
                     c.setReadTimeout(Math.max(1, imageStepTimeout(deadlineAt, 15_000)));
-                    setImageRequestHeaders(c, useReferer, ua);
+                    setImageRequestHeaders(c, useReferer, ua, accept);
                 }
 
                 int code;
@@ -21307,6 +21317,19 @@ public class ApiServer {
                 sendJson(ex, 502, "{\"code\":-1,\"msg\":\"upstream empty image\"}");
                 return;
             }
+            if (imageDecrypt != null && !imageDecrypt.isEmpty()) {
+                byte[] plain = decryptParkImage(data, imageDecrypt);
+                if (plain == null || plain.length == 0) {
+                    markImageFailed(realUrl);
+                    recordImageFailure(core.PosterFailStats.UNUSABLE_IMAGE);
+                    String kind = imageDecrypt.indexOf(':') > 0
+                            ? imageDecrypt.substring(0, imageDecrypt.indexOf(':')).trim() : "unknown";
+                    core.LogBuffer.warn("proxy", "图片解密失败（" + kind + "）：" + finalHost);
+                    sendJson(ex, 502, "{\"code\":-1,\"msg\":\"upstream image decrypt failed\"}");
+                    return;
+                }
+                data = plain;
+            }
         // 按魔数判真实格式，不信任 Content-Type。
         //
         // ★ 实测的三种坏 MIME（都是"图本身没坏，只是头写错了"）：
@@ -21369,6 +21392,41 @@ public class ApiServer {
         ex.close();
         // 响应先发，落盘/索引交后台线程（PosterStore.putAsync，2026-11-30 性能批）
         core.PosterStore.putAsync(realUrl, data, real);
+    }
+
+    /**
+     * Park 源的图片解密：当前源包只声明 {@code aes-cbc}，参数用
+     * {@code @Meow-Image-Decrypt=aes-cbc:<utf8HexKey>:<utf8HexIv>} 随 URL 透传。
+     * 解密后仍需按魔数嗅探真实图片格式，再复用原有缓存/响应链路。
+     */
+    private static byte[] decryptParkImage(byte[] data, String spec) {
+        try {
+            String[] parts = spec.trim().split(":", 3);
+            if (parts.length != 3 || !"aes-cbc".equalsIgnoreCase(parts[0].trim())) return null;
+            byte[] key = parseHexBytes(parts[1].trim());
+            byte[] iv = parseHexBytes(parts[2].trim());
+            if (key == null || iv == null || iv.length != 16) return null;
+            if (key.length != 16 && key.length != 24 && key.length != 32) return null;
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE,
+                    new javax.crypto.spec.SecretKeySpec(key, "AES"),
+                    new javax.crypto.spec.IvParameterSpec(iv));
+            return cipher.doFinal(data);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] parseHexBytes(String s) {
+        if (s == null || s.isEmpty() || (s.length() & 1) != 0) return null;
+        byte[] out = new byte[s.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(s.charAt(i * 2), 16);
+            int lo = Character.digit(s.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
     }
 
     /**
