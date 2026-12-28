@@ -206,8 +206,9 @@ public final class Outbound {
      * ffmpeg 的 http 协议、Node/Python 运行时都按环境变量走系统代理。
      * 不注入的话「设置页配了代理，转码/JS 源仍然直连」。
      *
-     * <p>SOCKS 统一写 {@code socks5h://}（域名交给代理解析）；HTTP(S)_PROXY
-     * 只在 HTTP 代理时设置——不少库看到 socks 方案会直接报错。
+     * <p>SOCKS 统一写 {@code socks5h://}（域名交给代理解析），并清掉从容器
+     * env 继承来的 HTTP(S)_PROXY——否则应用内切到 SOCKS5 时子进程可能仍按
+     * 旧 HTTP_PROXY 走。HTTP 代理时则统一覆盖四个变量。
      */
     public static void applyEnv(ProcessBuilder pb) {
         if (pb == null) return;
@@ -218,6 +219,14 @@ public final class Outbound {
             String all = c.socks
                     ? "socks5h://" + c.host + ":" + c.port
                     : c.raw;
+            if (c.socks) {
+                // 应用内切到 SOCKS5 时清掉容器 .env 继承的 HTTP 代理，避免两套变量共存。
+                for (String key : new String[]{
+                        "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"
+                }) {
+                    env.remove(key);
+                }
+            }
             env.put("ALL_PROXY", all);
             env.put("all_proxy", all);
             if (!c.socks) {

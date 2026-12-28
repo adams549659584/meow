@@ -271,10 +271,9 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 | `MEOW_SOURCES_PORT` / `MEOW_SOURCES_BIND` | `18080` / `0.0.0.0` | A | 端口冲突 / 收回本机 |
 | `MEOW_SOURCES_DIR` | `./sources`（空目录） | A | 指到完整源包目录时覆盖镜像自带的源 |
 | `MEOW_SOURCES_BASE` | 空（按请求 Host 自动生成） | B | 反代改写 Host / 固定域名时才填，见 §3.3 |
-| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 空（不启用） | B | 出站代理，透传给 apiserver 子进程、drpy、pyrt；`socks5://` 建议写 `socks5h://`；容器里的 `127.0.0.1` 指容器自己 |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 空（不启用） | B | 出站代理，透传给 apiserver、drpy、pyrt 容器。**Java 自身不读**（只认 policy.json 的应用内代理）；drpy/pyrt 只认这些变量；应用内代理关闭时 apiserver 派生的 ffmpeg 会继承它们，开启时 ffmpeg 改用应用内代理。SOCKS5 推荐 `socks5h://` 且只配 `ALL_PROXY`；容器里的 `127.0.0.1` 指容器自己，填宿主机局域网 IP（`host.docker.internal` 仅 Docker Desktop 可直接解析，Linux/NAS 请用宿主机 IP 或自行配 `host-gateway`） |
 
-设置页会读 `/api/health` 的 `docker` / `proxyEnv`：当应用内代理已开、但容器没有代理 env 时，
-代理区块下方会出现提示「drpy/pyrt 还需在 .env 配 HTTP_PROXY/ALL_PROXY」。
+`/api/health` 的 `docker` / `proxyEnv`：`proxyEnv` 只表示 **apiserver 容器里检测到了任意代理环境变量**（compose 会把 `.env` 也传进 apiserver），不代表 drpy/pyrt 配置一定正确。application 内代理开启且 `proxyEnv` 为空时，设置页会在代理区块下方提示「drpy/pyrt 还需在 .env 配 HTTP_PROXY/ALL_PROXY」；关闭应用内代理但 `proxyEnv` 为真时，Java 仍是直连，`.env` 只影响 drpy/pyrt 和 ffmpeg 子进程。
 
 A 组只在宿主生效（镜像 tag、端口、绑定地址），B 组会传进容器。**★ `DRPY_VERSION` 不能
 跟 `MEOW_VERSION` 走**：drpy 只在主版本发版时顺带重打，中间的主版本号在远端不存在。跟着

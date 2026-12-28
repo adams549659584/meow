@@ -24,6 +24,47 @@ PC 上如果填了远端地址，播放、缓存、日志都在远端机器上�
 - 勾选「原生播放器也走代理」后，TV / iOS 的原生播放会经后端中转：
   占后端带宽，但源站看到的是后端的 IP。
 
+### Docker / NAS：应用内代理与 .env 的分工
+
+Docker 部署里有两层代理，控制范围不同，别把它们当成一个开关：
+
+| 组件 | 应用内「网络与加速 → 代理」 | `deploy/docker/.env` 代理变量 |
+|---|---|---|
+| Java 后端（apiserver） | **唯一生效来源**；搜索、详情、解析、海报、jar、弹幕、缓存回源、LLM 都走它 | Java 本身**不读**这些环境变量 |
+| ffmpeg / 转码子进程 | 开启时由后端注入应用代理 | 前端代理关闭时继承容器 env（所以只配 `.env` 也会走）；开启时跟随应用内代理 |
+| drpy（`.js` 源） | 不受应用内开关影响 | **唯一生效来源** |
+| pyrt（`.py` 源） | 不受应用内开关影响 | **唯一生效来源** |
+| danmu_api | 不受影响 | 当前 compose 不注入，走直连 |
+
+三种常见组合：
+
+- **只开应用内代理**：Java 出站走代理，开启时 ffmpeg 跟随；drpy/pyrt 仍直连。
+- **只配 `.env`**：Java 仍直连；drpy/pyrt 和 apiserver 派生的 ffmpeg 子进程走 `.env` 代理。
+- **两个都配**：Java 走应用内代理；drpy/pyrt 走 `.env`；ffmpeg 跟随应用内代理。
+
+`deploy/docker/.env` 写法（和 `docker-compose.yml` 放同一目录）：
+
+**HTTP 代理**
+
+```dotenv
+HTTP_PROXY=http://192.168.1.10:7890
+HTTPS_PROXY=http://192.168.1.10:7890
+ALL_PROXY=http://192.168.1.10:7890
+NO_PROXY=localhost,127.0.0.1,.local
+```
+
+**SOCKS5 代理**
+
+```dotenv
+ALL_PROXY=socks5h://192.168.1.10:1080
+NO_PROXY=localhost,127.0.0.1,.local
+```
+
+- SOCKS5 推荐 `socks5h://`（由代理解析域名）；**只写 `ALL_PROXY`**，不要把 `HTTP_PROXY/HTTPS_PROXY` 也写成 socks5。
+- 容器里的 `127.0.0.1` 指容器自己；代理在宿主机就填宿主机局域网 IP（如 `192.168.1.10`）。
+- `host.docker.internal` 仅 Docker Desktop 可直接解析；Linux / NAS 请用宿主机 IP，或自行配置 `host-gateway`。
+- 改完 `.env` 需要重建容器：`docker compose up -d`（必要时 `--force-recreate`）。
+
 ### 什么时候该开
 
 - 搜索能出结果、播放地址取不到 → 多半是源站按 IP 限制，开代理试试。
