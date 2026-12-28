@@ -11,6 +11,8 @@
  * 后通常 6~20KB，只保留最近 32 张，配额压力远小于弹幕 XML。
  */
 
+import { canRecord } from './recordPolicy'
+
 export interface WatchSnapshot {
   image: string
   at: number
@@ -109,6 +111,8 @@ export function saveWatchSnapshot(
   image: string,
   ep?: string,
 ): boolean {
+  // 无痕播放不留任何画面痕迹（包括首页继续观看用的快照）
+  if (!canRecord()) return false
   if (!site || !vodId || !validImage(image) || typeof localStorage === 'undefined') return false
   const key = snapshotKey(site, vodId)
   const payload = JSON.stringify({

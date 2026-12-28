@@ -86,6 +86,7 @@ async function fillOneFavoriteCover(it: FavoriteItem, force = false): Promise<bo
 /** 进入收藏页时给缺封面的条目自动回补（限前 24 条，实际请求由共享队列限并发/间隔）。 */
 async function fillMissingFavoritePosters(): Promise<void> {
   const todo = items.value
+    .filter((it) => !isPrivate(it.site, it.vod_id))
     .filter((it) => !String(it.vod_pic || '').trim() && it.site && it.vod_id && !it.site.startsWith('__'))
     .slice(0, FAV_AUTO_BACKFILL_LIMIT)
   if (!todo.length) return
@@ -165,7 +166,8 @@ async function removeSelected() {
 }
 const { cols } = useCardCols()
 
-const isEmpty = computed(() => items.value.length === 0)
+// 私密收藏只在私密空间展示，普通收藏页的空态/计数都不能把它算进去
+const isEmpty = computed(() => sortedItems.value.length === 0)
 
 // ---------------------------------------------------------------- 追剧更新
 //
@@ -220,11 +222,13 @@ const statusText = computed(() => {
 
 /** 逐部查最新 remarks，比出哪些更新了。 */
 async function checkUpdates() {
-  if (checking.value || !items.value.length) return
+  // 私密收藏不在普通列表出现，也不应为了更新检查回源暴露
+  const visible = sortedItems.value
+  if (checking.value || !visible.length) return
   checking.value = true
   const hits = new Map<string, string>()
   // 串行 + 少量并发：并发太高容易被源站限流（这些源普遍没做鉴权但有频率限制）
-  const queue = [...items.value]
+  const queue = [...visible]
   const CONCURRENCY = 3
   let i = 0
   /** 成功取到 detail 的条数：全失败时不能把上一轮的角标抹掉 */
@@ -396,9 +400,12 @@ function onRemoteSynced() {
 }
 
 async function clearAll() {
-  if (!(await confirmDialog('清空全部收藏？', { danger: true }))) return
-  clearFavorites()
-  items.value = []
+  // 普通收藏清空不能连带删掉私密空间里的收藏；它们本来就不在远端同步里
+  const hasPrivate = items.value.some((it) => isPrivate(it.site, it.vod_id))
+  const tip = hasPrivate ? '清空全部收藏？（私密空间里的收藏会保留）' : '清空全部收藏？'
+  if (!(await confirmDialog(tip, { danger: true }))) return
+  clearFavorites({ keep: (it) => isPrivate(it.site, it.vod_id) })
+  items.value = listFavorites()
   updated.value = new Map()
   saveHits({})
 }
@@ -465,7 +472,7 @@ onBeforeUnmount(() => {
       <div v-if="!props.embedded">
         <h1 class="text-xl font-semibold max-sm:text-lg">我的收藏</h1>
         <p class="mt-1 text-xs text-ink-3 max-sm:mt-0.5 max-sm:text-[11px]">
-          共 {{ items.length }} 部 · 点封面进详情页 · 右上角可取消收藏
+          共 {{ sortedItems.length }} 部 · 点封面进详情页 · 右上角可取消收藏
         </p>
       </div>
       <div v-if="!isEmpty" class="ml-auto flex shrink-0 items-center gap-1.5">

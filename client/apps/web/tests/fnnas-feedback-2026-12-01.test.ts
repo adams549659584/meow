@@ -11,6 +11,7 @@ import {
   pushHistory,
   removeHistory,
 } from '@/stores/history'
+import { isPrivate, togglePrivate } from '@/stores/privacy'
 
 /**
  * 2026-12-01 飞牛论坛反馈（issue #19 / #20 / #21）的回归门禁。
@@ -58,6 +59,17 @@ describe('清空/删除历史：本机与远端一起删', () => {
     clearHistory()
     expect(listHistory()).toHaveLength(0)
     expect(historyTombstones().all).toBe(true)
+  })
+
+  it('普通历史清空保留私密记录，仍清远端', () => {
+    pushHistory({ site: 's', vod_id: 'v', vod_name: '普通', at: 1 })
+    pushHistory({ site: 's', vod_id: 'p', vod_name: '私密', at: 2 })
+    togglePrivate('s', 'p', true)
+    expect(isPrivate('s', 'p')).toBe(true)
+    clearHistory()
+    expect(listHistory().map((x) => x.vod_id)).toEqual(['p'])
+    expect(historyTombstones().all).toBe(true)
+    togglePrivate('s', 'p', false)
   })
 
   it('删单条会留下该键的墓碑', () => {

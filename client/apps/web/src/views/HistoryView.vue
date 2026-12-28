@@ -69,10 +69,10 @@ const siteOptions = computed(() => {
   return [...m.values()].sort((a, b) => b.count - a.count)
 })
 
+const visibleItems = computed(() => items.value.filter((it) => !isPrivate(it.site, it.vod_id)))
 /** 筛选后的历史（分组、统计都基于它） */
 const shownItems = computed(() => {
-  const visible = items.value.filter((it) => !isPrivate(it.site, it.vod_id))
-  return siteFilter.value ? visible.filter((it) => String(it.site) === siteFilter.value) : visible
+  return siteFilter.value ? visibleItems.value.filter((it) => String(it.site) === siteFilter.value) : visibleItems.value
 })
 
 /*
@@ -86,7 +86,7 @@ const shownItems = computed(() => {
  */
 const { cols } = useCardCols()
 
-const isEmpty = computed(() => items.value.length === 0)
+const isEmpty = computed(() => visibleItems.value.length === 0)
 
 /**
  * 补封面：给缺图的老记录回源站查一次 detail。
@@ -144,7 +144,7 @@ async function refreshHistoryPoster(it: HistoryItem, done?: () => void) {
 }
 
 async function fillMissingPosters() {
-  const todo = items.value.filter((it) => !it.vod_pic && it.site && it.vod_id
+  const todo = items.value.filter((it) => !isPrivate(it.site, it.vod_id) && !it.vod_pic && it.site && it.vod_id
     // 冒烟/测试写入的假站点，回源只会 404
     && !it.site.startsWith('__'))
   if (!todo.length) return
@@ -423,16 +423,16 @@ async function clearAll() {
   /*
    * 文案要写明范围：清空现在会同时删服务端进度（跨端共享），
    * 不再只是"这台设备的历史"。不写清楚，另一台设备的历史一起没了
-   * 会显得像丢数据。
+   * 会显得像丢数据。私密记录仅本机，不在这个清空范围内。
    */
-  if (
-    !(await confirmDialog('清空全部观看历史？所有端（同一后端 / WebDAV）都会一起清除。', {
-      danger: true,
-    }))
-  )
-    return
+  const hasPrivate = items.value.some((it) => isPrivate(it.site, it.vod_id))
+  const tip = hasPrivate
+    ? '清空全部观看历史？（私密空间里的记录会保留，其他端会同步清除）'
+    : '清空全部观看历史？所有端（同一后端 / WebDAV）都会一起清除。'
+  if (!(await confirmDialog(tip, { danger: true }))) return
   clearHistory()
-  items.value = []
+  items.value = listHistory()
+  refreshStats()
 }
 
 /**
@@ -510,7 +510,7 @@ onBeforeUnmount(() => {
       <div v-if="!props.embedded">
         <h1 class="text-xl font-semibold max-sm:text-lg">观看历史</h1>
         <p class="mt-1 text-xs text-ink-3 max-sm:mt-0.5 max-sm:text-[11px]">
-          本地保存最近 {{ items.length }} 条 · 点封面继续播放 · 右上角可移除
+          本地保存最近 {{ visibleItems.length }} 条 · 点封面继续播放 · 右上角可移除
         </p>
       </div>
       <button
@@ -540,7 +540,7 @@ onBeforeUnmount(() => {
         "
         @click="siteFilter = ''"
       >
-        全部 {{ items.length }}
+        全部 {{ visibleItems.length }}
       </button>
       <button
         v-for="o in siteOptions"

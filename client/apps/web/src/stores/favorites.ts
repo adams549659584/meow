@@ -150,8 +150,14 @@ export function removeFavorite(
   persist(next, opts.notify === false ? undefined : { action: 'remove', site, vod_id: vodId })
 }
 
-export function clearFavorites(opts: { notify?: boolean } = {}): void {
-  persist([], opts.notify === false ? undefined : { action: 'clear' })
+export function clearFavorites(
+  opts: { notify?: boolean; keep?: (item: FavoriteItem) => boolean } = {},
+): void {
+  const list = listFavorites()
+  const next = opts.keep ? list.filter(opts.keep) : []
+  if (next.length === list.length) return
+  // 保留项（如私密收藏）本来就不在后端同步通道里；对远端仍按“全部清空”处理
+  persist(next, opts.notify === false ? undefined : { action: 'clear' })
 }
 
 /**

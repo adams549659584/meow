@@ -15,6 +15,8 @@ import {
   changePrivacyPin,
 } from '@/stores/privacy'
 import { parseBossShortcut, formatBossShortcut, DEFAULT_BOSS_SHORTCUT } from '@/stores/bossKey'
+import { saveWatchSnapshot } from '@/stores/watchSnapshot'
+import { clearFavorites, listFavorites, toggleFavorite } from '@/stores/favorites'
 import type { SeriesInfo } from '@/api/types'
 
 const series: SeriesInfo = {
@@ -86,6 +88,16 @@ describe('无痕记录策略', () => {
     expect(canRecord()).toBe(true)
     expect(sessionStorage.getItem('meow.incognito.active')).toBeNull()
   })
+
+  it('无痕播放连“继续观看”画面快照也不写入', () => {
+    const img = 'data:image/jpeg;base64,AAAA'
+    setIncognito(true)
+    expect(saveWatchSnapshot('s', '1', img, '第1集')).toBe(false)
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('meow.watch.snapshot.'))).toEqual([])
+    setIncognito(false)
+    expect(saveWatchSnapshot('s', '1', img, '第1集')).toBe(true)
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('meow.watch.snapshot.'))).toHaveLength(1)
+  })
 })
 
 describe('私密空间 PIN 门禁', () => {
@@ -120,6 +132,16 @@ describe('私密空间 PIN 门禁', () => {
     expect(isPrivate('b', '1')).toBe(false)
     expect(togglePrivate('a', '1', false)).toBe(false)
     expect(isPrivate('a', '1')).toBe(false)
+  })
+
+  it('普通收藏清空保留私密收藏', () => {
+    toggleFavorite({ site: 's', vod_id: '1', vod_name: '普通' })
+    toggleFavorite({ site: 's', vod_id: '2', vod_name: '私密' })
+    togglePrivate('s', '2', true)
+    clearFavorites({ keep: (it) => isPrivate(it.site, it.vod_id) })
+    expect(listFavorites().map((x) => x.vod_id)).toEqual(['2'])
+    togglePrivate('s', '2', false)
+    expect(isPrivate('s', '2')).toBe(false)
   })
 })
 

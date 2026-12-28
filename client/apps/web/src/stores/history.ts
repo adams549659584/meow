@@ -19,6 +19,7 @@
 
 import { getPrefs } from './prefs'
 import { canRecord } from './recordPolicy'
+import { isPrivate } from './privacy'
 import { clearWatchSnapshots, deleteWatchSnapshot } from './watchSnapshot'
 // 删除要把远端那份也删掉，否则下一次启动的并集合并会把它拉回来（见下方墓碑）。
 // api 只在类型层依赖本模块（`import type { HistoryItem }`），运行期无循环。
@@ -476,12 +477,23 @@ export function removeHistory(site: string, vodId: string) {
 
 export function clearHistory() {
   if (!canRecord()) return
-  clearWatchSnapshots()
-  persist([])
+  const list = listHistory()
+  const keep = list.filter((x) => isPrivate(x.site, x.vod_id))
+  if (keep.length) {
+    // 普通历史清空保留私密记录及对应画面快照；只对非私密条目做清理
+    for (const x of list) {
+      if (!isPrivate(x.site, x.vod_id)) deleteWatchSnapshot(x.site, x.vod_id)
+    }
+    persist(keep)
+  } else {
+    clearWatchSnapshots()
+    persist([])
+  }
   /*
    * 清空必须同时清远端：后端 `state-progress.json` 是跨端共享的，
    * 下次启动 `main.ts` 会拉回来并集合并 —— 只清 localStorage 的后果就是
    * 「反复清空还会复原」（2026-12-01 论坛反馈）。
+   * 私密记录只在本机、不参与同步，所以远端清空不会影响 keep 里的条目。
    */
   queueTombstone()
   void flushHistoryTombstones()
