@@ -98,6 +98,28 @@ docker compose up -d web                         # 只起前端，连远端后�
 
 ## 装好之后
 
+### 代理 / 网络出口
+
+默认全部直连。Docker 里有两层代理：
+
+- 应用内「设置 → 网络与加速 → 代理」：配置 Java 后端出站；开启时 ffmpeg 转码子进程也跟随它。
+- `deploy/docker/.env` 的 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY`：会传进 apiserver、drpy、pyrt 容器。**Java 自己不读**，drpy/pyrt 只认它；应用内代理关闭时，apiserver 派生的 ffmpeg 会继承它。
+
+所以只配 `.env` 不会让搜索/详情等 Java 出站走代理；需要 Java 也走请同时开启应用内代理。`.env` 示例（和 `docker-compose.yml` 同目录）：
+
+```dotenv
+# HTTP 代理
+HTTP_PROXY=http://192.168.1.10:7890
+HTTPS_PROXY=http://192.168.1.10:7890
+ALL_PROXY=http://192.168.1.10:7890
+NO_PROXY=localhost,127.0.0.1,.local
+
+# 或 SOCKS5（推荐 socks5h，且只写 ALL_PROXY）
+# ALL_PROXY=socks5h://192.168.1.10:1080
+```
+
+容器里的 `127.0.0.1` 指容器自己，请填宿主机局域网 IP（`host.docker.internal` 仅 Docker Desktop 可直接解析；Linux/NAS 请用宿主机 IP）；SOCKS5 别把 `HTTP_PROXY/HTTPS_PROXY` 也写成 socks5。改完执行 `docker compose up -d`（必要时 `--force-recreate`）重建容器。完整分工表见 [连接与网络 · 代理](/guide/network#代理)。
+
 ::: tip 接下来：导入源包
 容器起来只是有了「播放器」，站点（搜索 / 详情 / 播放地址）来自源包；导入后首页才有内容。
 步骤见 [导入源包](/guide/source-pack)。

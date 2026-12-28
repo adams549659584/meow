@@ -272,9 +272,7 @@ PC / TV 上优先尝试原生解码，Web 端受浏览器限制。
 - 代理开启后「安全 DNS」自动让位；代理失败默认**不会**悄悄直连（避免泄露真实 IP）。
 - 代理配置只存在**当前连接的后端**，切后端就换代理；浏览器/设备本身不保存代理密码。
 - TV 连 NAS 时配在 NAS 后端；TV 本机执行时填 TV 能访问到的地址（代理在 PC 上就填 PC 的局域网 IP）。
-- Docker / fnOS：应用内代理覆盖 apiserver 和它拉起的子进程（ffmpeg 等）；drpy/pyrt 是独立容器/进程，
-  仍要在 `.env` 配 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY`。容器里的 `127.0.0.1` 指容器自己，
-  代理在宿主机就填宿主机局域网 IP 或 `host.docker.internal`。
+- Docker / NAS 有两层代理：应用内代理管 Java 后端（开启时 ffmpeg 也跟随）；`.env` 的代理变量传进 apiserver / drpy / pyrt 容器，**Java 自己不读**，drpy/pyrt 只认它；应用内代理关闭时，apiserver 派生的 ffmpeg 会继承 `.env` 代理。只配 `.env` 不会让 Java 出站走代理。`.env` 的 HTTP / SOCKS5 写法和宿主机 IP 注意事项见 [连接与网络 · 代理](/guide/network#代理)。
 - PC 的「检查更新 / 插件下载」使用同一份代理配置。
 - 导入聚合源时，读取和子仓下载由后端发起，后端代理会生效；如果连文档站 / GitHub Pages
   本身都打不开，那是浏览器/前端网络，应用内代理管不到。

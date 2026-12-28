@@ -1194,9 +1194,21 @@ const proxyStash = ref('')
 const proxyMsg = ref('')
 const proxyMsgOk = ref(false)
 const { show: showProxySaved, clear: clearProxySaved } = useSavedFlash()
-/** Docker 部署提示：Java 与应用内代理已生效，但 drpy/pyrt 仍需容器 env */
+/** Docker 部署提示：区分 Java 应用内代理与容器 .env 代理的作用范围 */
 const dockerMode = ref(false)
 const proxyEnvOn = ref(false)
+const dockerProxyNote = computed(() => {
+  if (!dockerMode.value) return ''
+  const javaProxyOn = proxyEnabled.value && Boolean(proxyUrl.value.trim())
+  if (javaProxyOn) {
+    return proxyEnvOn.value
+      ? 'Docker：Java 与 ffmpeg 子进程已走上面的代理；检测到容器代理 env，drpy/pyrt 走容器 .env 代理。'
+      : 'Docker：Java 与 ffmpeg 子进程已走上面的代理；drpy/pyrt 还需在 deploy/docker/.env 配 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY（改完重建容器）。'
+  }
+  return proxyEnvOn.value
+    ? 'Docker：Java 后端当前直连（应用内代理未启用）；.env 里的代理仍会影响 drpy/pyrt，以及 apiserver 拉起的 ffmpeg 子进程（继承容器 env）。需要 Java 也走代理请开启上面的开关。'
+    : 'Docker：应用内代理未启用，也未检测到容器代理 env；Java、drpy/pyrt 均为直连。'
+})
 /** 原生播放器（TV/iOS）是否也经后端中转；只在配置了代理时有意义 */
 const playViaProxy = ref(false)
 
@@ -1292,16 +1304,18 @@ async function loadPolicy() {
      * 三态：policy 没写这个键 → 跟随代理开关（有代理就中转）。
      * 这里只影响复选框的显示，真正的判定在播放页（playNativeUrl）。
      */
-    playViaProxy.value = typeof p.playViaProxy === 'boolean' ? p.playViaProxy === true : !!proxyUrl.value
-    if (proxyUrl.value) {
-      try {
-        const health = await (await fetch(`${apiBase()}/api/health`)).json()
-        dockerMode.value = Boolean(health.docker)
-        proxyEnvOn.value = Boolean(health.proxyEnv)
-      } catch {
-        dockerMode.value = false
-        proxyEnvOn.value = false
-      }
+    if (typeof p.playViaProxy === 'boolean') {
+      playViaProxy.value = p.playViaProxy === true
+    } else {
+      playViaProxy.value = !!proxyUrl.value
+    }
+    try {
+      const health = await (await fetch(`${apiBase()}/api/health`)).json()
+      dockerMode.value = Boolean(health.docker)
+      proxyEnvOn.value = Boolean(health.proxyEnv)
+    } catch {
+      dockerMode.value = false
+      proxyEnvOn.value = false
     }
     if (typeof p.danmakuApi === 'string') danmakuApi.value = p.danmakuApi
     // 腾讯自动抓取固定开启（2026-12-17 去掉开关；旧 policy 的 false 在下次保存时归一为 true）
@@ -12603,7 +12617,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="shrink-0 text-[11px] text-accent transition hover:underline"
-          @click="openGuideDoc('https://upchr.github.io/meow/guide/faq#网络与端口')"
+          @click="openGuideDoc('https://upchr.github.io/meow/guide/network#代理')"
         >
           看《网络》说明
         </button>
@@ -12649,9 +12663,6 @@ onBeforeUnmount(() => {
         支持 HTTP/SOCKS5；局域网与本机始终直连。
         <span v-if="proxyMasked.includes('***')">已保存密码；修改地址时请重新填写完整 URL（含密码）。</span>
       </p>
-      <p v-if="dockerMode && proxyUrl.trim() && !proxyEnvOn" class="mt-1 text-[11px] leading-relaxed text-hot">
-        Docker：Java 已走上面的代理；drpy/pyrt 还需在 deploy/docker/.env 配 HTTP_PROXY/ALL_PROXY（ffmpeg 自动继承）。
-      </p>
       <label
         class="mt-2 flex items-center gap-1.5 text-[11px]"
         :class="proxyUrl.trim() ? 'text-ink-3' : 'text-ink-3 opacity-40'"
@@ -12669,6 +12680,13 @@ onBeforeUnmount(() => {
         </span>
       </label>      </template>
       <p v-else class="mt-2 text-[11px] text-ink-3">代理未启用；需要后端出站走代理时打开上面的开关。</p>
+      <p
+        v-if="dockerMode"
+        class="mt-2 text-[11px] leading-relaxed"
+        :class="proxyEnabled && proxyUrl.trim() && !proxyEnvOn ? 'text-hot' : 'text-ink-3'"
+      >
+        {{ dockerProxyNote }}
+      </p>
 
 
       <!-- ── 网络（DNS）── -->
