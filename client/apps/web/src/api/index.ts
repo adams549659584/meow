@@ -834,7 +834,7 @@ async function requestUncached<T>(
       throw new Error(`[${method}] ${path} → ${res.status} ${detail.slice(0, 200) || res.statusText}`)
     }
     const raw = await res.text()
-    if (!raw) throw new Error(`[${method}] ${path} → 后端返回空响应（服务可能正在重启）`)
+    if (!raw) throw new Error(`[${method}] ${path} → 后端返回空响应（该源可能没有数据，或服务异常）`)
     const cost = Date.now() - startedAt
     // 慢请求留痕：真机上「后端像挂了」多半是 Zero 解释执行下的慢，不是断连
     if (cost >= 5000) webLog(`slow ${method} ${path} ${cost}ms`)

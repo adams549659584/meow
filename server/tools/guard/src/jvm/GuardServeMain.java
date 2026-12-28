@@ -143,6 +143,9 @@ public final class GuardServeMain {
                     System.out.println("[serve] " + site + "/" + action + " FAIL " + t);
                     resp = "{\"list\":[],\"msg\":\"guard: " + esc(String.valueOf(t)) + "\"}";
                 }
+                if (resp == null || resp.trim().isEmpty()) {
+                    System.out.println("[serve] " + site + "/" + action + " EMPTY");
+                }
                 writeString(out, resp == null ? "" : resp);
                 out.flush();
             }
