@@ -4476,7 +4476,26 @@ public class ApiServer {
             // （WoGG 传空串会在 init 里 new JSONObject("") 抛异常，站点恒空）。
             String guardOut = core.Jars.forwardGuard(site, action, body,
                     EXT.getOrDefault(site, ""));
-            if (guardOut != null) return guardOut;
+            if (guardOut != null) {
+                // Guard 站点经 companion 转发时会绕过下面普通的 callRaw/emptyFallback 链路；
+                // detailContent 等返回 null/空串时这里必须补空结构，否则会发出 200 空 body，
+                // 前端只会看到“后端返回空响应（服务可能正在重启）”。
+                boolean empty = guardOut.trim().isEmpty();
+                String out = emptyFallback(action, guardOut);
+                long cost = System.currentTimeMillis() - t0;
+                boolean ok = !empty && !isErrorPayload(out);
+                int count = 0;
+                try {
+                    JSONArray list = new JSONObject(out).optJSONArray("list");
+                    if (list != null) count = list.length();
+                } catch (Throwable ignored) {
+                }
+                routes.HealthRoutes.record(site, ok, ok ? null : "empty payload", cost, count);
+                if (empty) {
+                    core.LogBuffer.warn("guard", site + " " + action + " 返回空数据，已兜底为空结构");
+                }
+                return out;
+            }
 
             // 内置 B 站站点（api="bili:bili"）：无需导入配置，直接走 Node 里的 bili 引擎
             if (isBuiltinBiliSite(site)) {
@@ -9292,7 +9311,7 @@ public class ApiServer {
      * {@code searchContent} / {@code playerContent} 默认实现都是 {@code return ""}。
      * 没覆盖这些方法的源（实测 {@code Douban} 就没有 {@code detailContent}）
      * 会让宿主原样透传空 body，客户端 {@code JSON.parse("")} 抛异常，
-     * 只能显示"后端返回空响应（服务可能正在重启）"——把"这个源不支持详情"
+     * 只能显示"后端返回空响应（该源可能没有数据，或服务异常）"——把"这个源不支持详情"
      * 误报成"后端挂了"，排查方向完全错。
      *
      * <p>空 body 违反 HTTP API 契约，兜底成空结构后客户端能正常走"无数据"分支。
