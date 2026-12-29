@@ -4637,11 +4637,16 @@ function pickLocalPack() {
       }
       if (!r) {
         localPackMsg.value = '读取文件失败'
+        focusTvSelector('[data-local-pack-btn]')
         return
       }
-      if (r.cancelled) return
+      if (r.cancelled) {
+        focusTvSelector('[data-local-pack-btn]')
+        return
+      }
       if (!r.ok) {
         localPackMsg.value = r.error || '读取文件失败'
+        focusTvSelector('[data-local-pack-btn]')
         return
       }
       try {
@@ -4683,6 +4688,7 @@ async function uploadLocalPackFile(f: File) {
     const r = await uploadLocalPack(f)
     if (!r.ok) {
       localPackMsg.value = r.msg || '本地源包解析失败'
+      focusTvSelector('[data-local-pack-btn]')
       return
     }
     localPackName.value = r.fileName || f.name
@@ -4692,9 +4698,12 @@ async function uploadLocalPackFile(f: File) {
       await doPreviewImport(localPackEntries.value[0].url)
     } else if (localPackEntries.value.length > 1) {
       localPackMsg.value = `找到 ${localPackEntries.value.length} 个可用配置，请选择要读取的入口`
+      await nextTick()
+      focusTvSelector('[data-local-pack-entries] button')
     }
   } catch (err: any) {
     localPackMsg.value = err?.message || String(err)
+    focusTvSelector('[data-local-pack-btn]')
   } finally {
     localPackBusy.value = false
   }
@@ -8193,6 +8202,21 @@ function scrollWindowTo(top: number) {
 }
 
 /**
+ * TV 设置页里把焦点钉到指定控件。
+ *
+ * 从系统文件选择器回来 / 异步预览落地后，tv-nav 会把焦点重置到左导航首项；
+ * 这里显式交还焦点，避免用户还得再按回「搜索与源」找预览按钮。
+ */
+function focusTvSelector(selector: string): boolean {
+  if (!tvMode) return false
+  const el = document.querySelector<HTMLElement>(selector)
+  if (!el) return false
+  const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+  if (typeof w.__meowTvFocus !== 'function') return false
+  return w.__meowTvFocus(el, true)
+}
+
+/**
  * 读取/切换源完成后把导入预览卡滚到可视区。
  *
  * <p>预览卡在多仓列表/探测说明下方；不滚过去的话按钮变回可点、上方多出结果，
@@ -8207,10 +8231,11 @@ async function revealCfgPreview(): Promise<void> {
   if (c && c.scrollHeight > c.clientHeight + 1) {
     const top = c.scrollTop + (el.getBoundingClientRect().top - c.getBoundingClientRect().top) - 8
     scrollContainerTo(c, Math.max(0, top))
-    return
+  } else {
+    const top = el.getBoundingClientRect().top + window.scrollY - stickyTopOffset()
+    scrollWindowTo(Math.max(0, top))
   }
-  const top = el.getBoundingClientRect().top + window.scrollY - stickyTopOffset()
-  scrollWindowTo(Math.max(0, top))
+  focusTvSelector('[data-cfg-preview] [data-cfg-confirm]')
 }
 
 /**
@@ -10223,6 +10248,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           tabindex="0"
+          data-local-pack-btn
           class="set-btn set-btn--ghost shrink-0"
           :disabled="localPackBusy || cfgBusy"
           @click="pickLocalPack"
@@ -10649,6 +10675,7 @@ onBeforeUnmount(() => {
         </p>
         <div class="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
           <button
+            data-cfg-confirm
             class="set-btn set-btn--primary"
             :disabled="cfgBusy || cfgPlanStale"
             @click="doImportConfig"
