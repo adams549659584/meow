@@ -12,11 +12,29 @@ import { getPrefs, getWebdav, normalizeHomeSourceOrder, type HomeSourceKey, type
 import { getSyncStatus, onSyncStatus, type SyncStatus } from '@/stores/sync'
 import { fetchCacheTasks } from '@/api/library'
 import { beginWindowDrag, toggleMaximizeOnDblClick } from '@/composables/useWindowDrag'
-import { isDesktopShell } from '@/compat/shell'
+import { isDesktopShell, isTvShell } from '@/compat/shell'
+import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
 import WindowControls from './WindowControls.vue'
 
 /** 红黄绿只在 Tauri 壳渲染 */
 const desktopShell = isDesktopShell()
+/**
+ * 复用播放页左上角返回键的方向判据：
+ * TV 横屏返回键隐藏时，把搜索入口移到站点下拉右侧；
+ * TV 竖屏和其他端保持原右侧布局。
+ *
+ * ★ 不能把 pointerSeen 带进来（2026-12-29 MuMu .77 实测）：
+ *   旋转或鼠标事件会把 pointerSeen 永久置 true，旋转回横屏后
+ *   showPlayerBackButton 变成可见，搜索框卡在右侧无法复位。
+ *   顶栏布局只按方向判断，固定传 false 不跟随指针输入。
+ */
+function tvSearchAfterSite() {
+  return !showPlayerBackButton(isTvShell(), false, isBigScreenLandscape())
+}
+const searchAfterSite = ref(tvSearchAfterSite())
+function syncTvSearchLayout() {
+  searchAfterSite.value = tvSearchAfterSite()
+}
 
 const store = useAppStore()
 const router = useRouter()
@@ -378,6 +396,9 @@ onMounted(() => {
   document.addEventListener('scroll', onDocScroll, { capture: true, passive: true })
   window.addEventListener('meow:cache-changed', onCacheChanged)
   document.addEventListener('visibilitychange', onCacheVisible)
+  window.addEventListener('resize', syncTvSearchLayout, { passive: true })
+  window.addEventListener('orientationchange', syncTvSearchLayout)
+  syncTvSearchLayout()
   void refreshDownloadState().finally(scheduleDownloadPoll)
 })
 onBeforeUnmount(() => {
@@ -391,6 +412,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('scroll', onDocScroll, { capture: true } as EventListenerOptions)
   window.removeEventListener('meow:cache-changed', onCacheChanged)
   document.removeEventListener('visibilitychange', onCacheVisible)
+  window.removeEventListener('resize', syncTvSearchLayout)
+  window.removeEventListener('orientationchange', syncTvSearchLayout)
   if (dlTimer !== undefined) window.clearTimeout(dlTimer)
 })
 function onCacheVisible() {
@@ -500,6 +523,24 @@ function pickSite(key: string) {
         </div>
       </Transition>
     </div>
+
+    <!-- TV 大屏横屏：搜索入口紧跟站点下拉，遥控器不用横跨整条顶栏；
+         其他端和竖屏 TV 仍保留原右侧浮动搜索框。 -->
+    <button
+      v-if="searchAfterSite && !isSearchPage"
+      type="button"
+      data-tv-search
+      class="flex h-9 w-[8.5rem] max-w-[8.5rem] shrink-0 items-center gap-2 rounded-full border border-line bg-card px-3 text-left text-[13px] text-ink-3 transition hover:border-accent/40 lg:w-[12rem] lg:max-w-[12rem]"
+      title="搜索"
+      aria-label="搜索"
+      @click="goSearch()"
+    >
+      <svg class="h-4 w-4 shrink-0 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+      <span class="truncate">搜索影片…</span>
+    </button>
 
     <!-- 直播：与点播并列，不做成"某个源里的一个分组" -->
     <RouterLink
@@ -634,10 +675,11 @@ function pickSite(key: string) {
       ★ 不能 shrink-0（2026-11-05 实测）：窄视口上固定宽的搜索框会把顶栏挤出
         视口；允许收缩后窄屏自动压窄。用户要求「搜索框、设置按钮在右侧浮动」：
         左侧导航保持左对齐，这颗按钮 + 设置成组贴在右边缘（ml-auto）。
+      ★ TV 大屏横屏例外：搜索入口已挪到站点下拉右侧（见上方），这里只留其他端和竖屏 TV。
     -->
     <div class="contents md:absolute md:inset-y-0 md:right-3 md:z-10 md:flex md:items-center md:gap-2">
     <button
-      v-if="!isSearchPage"
+      v-if="!searchAfterSite && !isSearchPage"
       type="button"
       data-tv-search class="ml-auto flex h-9 w-full min-w-0 max-w-[15rem] shrink items-center gap-2 rounded-full border border-line bg-card px-3 text-left text-[13px] text-ink-3 transition hover:border-accent/40 max-sm:max-w-none max-sm:flex-1 sm:max-w-[8.5rem] md:w-[8.5rem] md:max-w-[8.5rem] lg:w-[12rem] lg:max-w-[12rem]"
       title="搜索"
@@ -665,7 +707,7 @@ function pickSite(key: string) {
     -->
     <nav
       class="flex shrink-0 items-center gap-1 max-sm:ml-auto"
-      :class="isSearchPage ? 'ml-auto' : ''"
+      :class="isSearchPage || searchAfterSite ? 'ml-auto' : ''"
     >
       <!-- 设置：md+ 显示（<768 由底部标签栏和「更多」菜单承担）。
            横屏触屏（<900）由 .nav-label 只留齿轮图标，给源下拉让宽度。 -->
