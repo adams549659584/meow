@@ -62,8 +62,10 @@ export function backendErrorText(i: BackendErrorInput): string {
       if (shell === 'ios') {
         return '端内运行时不可用：端内后端没有给出地址。请重启应用；仍失败请到「设置 → 维护」查看日志。'
       }
-      if (i.nativeMessage) return `本机网关未启动（${i.nativeMessage}）。`
-      return '本机网关未启动。点「启用本机执行」开始，或在「连接」里填写一个可访问的后端地址。'
+      if (i.nativeMessage) {
+        return `本机网关未启动（${i.nativeMessage}）。点「启动本机执行」重试，或在「连接」里填写一个可访问的后端地址。`
+      }
+      return '本机网关未启动。点「启动本机执行」开始，或在「连接」里填写一个可访问的后端地址。'
 
     case 'remote':
     default: {

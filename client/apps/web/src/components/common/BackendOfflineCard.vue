@@ -3,6 +3,8 @@ import { computed } from 'vue'
 import { isDesktopShell, isIosShell, currentShell, iosShellInfo } from '@/compat/shell'
 import { useAppStore } from '@/stores/app'
 import { backendErrorText, backendErrorTitle, backendProfileLine } from '@/utils/backendError'
+import { isLoopbackUrl } from '@/utils/loopback'
+import { isTvLocalGatewayUrl } from '@/utils/backendProfile'
 
 /**
  * 后端离线主卡：**首页唯一**的错误出口。
@@ -79,7 +81,17 @@ const profileLine = computed(() =>
   ),
 )
 
+/** TV 上指向本机但又不是本机网关的回环地址（如 127.0.0.1:9979）：重试无意义，给一键改用本机执行。 */
+const tvRemoteLoopback = computed(
+  () =>
+    shell === 'tv' &&
+    store.provider === 'remote' &&
+    isLoopbackUrl(store.backendBase) &&
+    !isTvLocalGatewayUrl(store.backendBase),
+)
+
 const primary = computed<{ action: OfflineAction; label: string }>(() => {
+  if (tvRemoteLoopback.value) return { action: 'enable', label: '改用本机执行' }
   if (store.provider === 'desktop-plugin') {
     const installed = props.pluginInstalled ?? store.pluginInstalled
     return installed
@@ -110,6 +122,7 @@ const secondary = computed<{ action: OfflineAction; label: string } | null>(() =
     return { action: 'settings-localexec', label: '本机执行设置' }
   }
   if (store.provider === 'ios-embedded') return { action: 'settings-maint', label: '查看日志' }
+  if (store.provider === 'desktop-plugin') return { action: 'settings-conn', label: '连接设置' }
   if (store.provider === 'remote') {
     if (ios && iosOverrideActive.value) {
       return { action: 'restore-embedded', label: '恢复端内后端' }

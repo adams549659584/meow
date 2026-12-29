@@ -2443,6 +2443,17 @@ public class TvBridge {
     }
 
     /**
+     * 本机网关是否允许启动。
+     *
+     * <p>32 位设备曾因 ART 并发 GC 缺陷在进程内起网关时闪退；现在默认走
+     * :spider 进程隔离，UI 主进程不会被带崩，32 位应与 64 位同等允许启动。
+     * 只有人为关闭隔离（debug.meow.iso=0）时才保留 32 位闸门。
+     */
+    private static boolean localGatewayAllowed() {
+        return android.os.Process.is64Bit() || GatewayServer.isolateMode();
+    }
+
+    /**
      * 零配置自启本机执行：没配后端地址时让 TV 自己就能出内容。
      *
      * <p><b>为什么需要它</b>：用户装了 APK 但没配后端 URL 时，首页只会显示
@@ -2496,9 +2507,10 @@ public class TvBridge {
             /*
              * 64 位不再看 K_GW_FAIL：那个标记会被"强杀过"误置（见
              * MainActivity.restoreBackendMode 的注释），一次误判永久关功能。
-             * 32 位一律不自动起（ART abort），所以这里只剩 is64Bit 一个条件。
+             * 32 位默认走 :spider 进程隔离，与 64 位同等允许启动；只有人为关闭
+             * 隔离（debug.meow.iso=0）时才保留闸门。
              */
-            boolean allowed = android.os.Process.is64Bit();
+            boolean allowed = localGatewayAllowed();
             boolean up = allowed && MainActivity.startGatewayWatched(activity);
             String gw = up ? GatewayServer.baseUrl() : "";
             /*
@@ -2546,7 +2558,8 @@ public class TvBridge {
             String msg = up
                     ? (added > 0 ? "已就绪（内置源包 + " + added + " 个内置站）"
                     : noSource ? "网关已启动（未导入源包，导入后即可搜索）" : "已就绪")
-                    : (allowed ? "本机网关启动失败（端口 9978 被占用）" : "本机执行在当前设备不可用");
+                    : (allowed ? "端口 9978 被占用或网关进程启动失败"
+                    : "当前 32 位设备未开启进程隔离，无法启用本机执行");
             return "{\"ok\":" + up + ",\"gateway\":\"" + gw + "\",\"sites\":"
                     + LocalSites.size() + ",\"message\":\"" + msg + "\"}";
         } catch (Throwable t) {
@@ -2579,11 +2592,12 @@ public class TvBridge {
                         + "\",\"message\":\"已就绪\"}";
             }
             /*
-             * 32 位不自动起（与同步 bootstrapLocal 同一道设备闸门，用户明确要求
-             * 不在这里改动）。失败原因写进 bootstrapMessage，离线卡会显示出来。
+             * 32 位默认走 :spider 进程隔离，与 64 位同等允许自动启动；只有人为
+             * 关闭隔离（debug.meow.iso=0）时才保留闸门。失败原因写进
+             * bootstrapMessage，离线卡会显示出来。
              */
-            if (!android.os.Process.is64Bit()) {
-                String msg = "本机执行在当前设备不可用";
+            if (!localGatewayAllowed()) {
+                String msg = "当前 32 位设备未开启进程隔离，无法启用本机执行";
                 MainActivity.setBootstrapMessage(msg);
                 return "{\"ok\":false,\"starting\":false,\"gateway\":\"\",\"message\":\"" + msg + "\"}";
             }
@@ -2610,7 +2624,7 @@ public class TvBridge {
                         }
                         msg = noSource ? "网关已启动（未导入源包，导入后即可搜索）" : "已就绪";
                     } else {
-                        msg = "网关启动失败（端口 9978 被占）";
+                        msg = "端口 9978 被占用或网关进程启动失败";
                     }
                 } catch (Throwable t) {
                     msg = t.getClass().getSimpleName();
@@ -2651,7 +2665,7 @@ public class TvBridge {
                     MainActivity.setBootstrapMessage("正在自动恢复");
                     return "{\"ok\":true,\"starting\":true,\"managed\":true,\"gateway\":\"\",\"message\":\"正在自动恢复\"}";
                 }
-                String msg = "本机执行在当前设备不可用";
+                String msg = "当前 32 位设备未开启进程隔离，无法启用本机执行";
                 MainActivity.setBootstrapMessage(msg);
                 return "{\"ok\":false,\"starting\":false,\"gateway\":\"\",\"message\":\"" + msg + "\"}";
             }
@@ -2670,7 +2684,7 @@ public class TvBridge {
                         }
                         msg = "已就绪";
                     } else {
-                        msg = "网关启动失败（端口 9978 被占）";
+                        msg = "端口 9978 被占用或网关进程启动失败";
                     }
                 } catch (Throwable t) {
                     msg = t.getClass().getSimpleName();

@@ -89,12 +89,13 @@ describe('TV 后端形态持久化', () => {
     expect(body).toContain('prev.config')
   })
 
-  it('TV 连接区提示可直接用下方本机网关地址作为后端', () => {
+  it('TV 连接区提示引导到本机执行或局域网发现', () => {
     const settings = readFileSync(
       join(__dirname, '..', 'src', 'views', 'SettingsView.vue'),
       'utf8',
     )
-    expect(settings).toContain('没有局域网后端时，可把下方「本机执行」的本机网关地址填到上面并保存重连')
+    expect(settings).toContain('直接到下方「本机执行」点「启用本机执行」')
+    expect(settings).toContain('局域网里有电脑 / NAS / Docker 后端可点「局域网自动发现」或「扫码填写」')
   })
 })
 
@@ -126,11 +127,10 @@ describe('本机网关的设备级闸门（防"一进就闪退"）', () => {
     expect(body).toMatch(/putBoolean\(K_GW_FAIL, true\)/)
   })
 
-  it('前端零配置自启（bootstrapLocal）也必须过同一道闸', () => {
-    // 最新版前端在 localStorage 没有 meow.api 时会调 bootstrapLocal()，
-    // 那里若无条件 GatewayServer.start()，32 位设备每次冷启动都会崩
+  it('前端零配置自启（bootstrapLocal）必须过同一道隔离判据', () => {
+    // 默认 :spider 隔离下 32 位和 64 位一样允许启动；只有人为关闭隔离才拦
     const body = methodBody(BRIDGE, 'public String bootstrapLocal()', 4000)
-    expect(body).toContain('android.os.Process.is64Bit()')
+    expect(body).toContain('localGatewayAllowed()')
     expect(body).toContain('startGatewayWatched')
   })
 
