@@ -3156,6 +3156,19 @@ function onEnded() {
 /** 短剧沉浸模式（从竖屏刷剧入口带 short=1 进入） */
 const isShortMode = computed(() => route.query.short === '1')
 
+/**
+ * 沉浸流预览带过来的实时进度（秒）。
+ *
+ * <p>只在新进入播放页时消费一次：切集也会触发 route watcher 重置 resumeApplied，
+ * 若继续读 query.start，下一集会再次跳回旧预览位置。
+ */
+const feedStartAt = ref((() => {
+  if (route.query.short !== '1') return 0
+  const raw = Array.isArray(route.query.start) ? route.query.start[0] : route.query.start
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 1 ? n : 0
+})())
+
 /** 桌面端置顶小窗 & 外部播放器 */
 const miniMode = ref(false)
 async function toggleMiniMode() {
@@ -7052,7 +7065,7 @@ function showResumeTip(at: number, label?: string): void {
   }
 }
 function maybeGuardBiliResume(p: { pos: number; final: boolean }) {
-  if (!isBiliPlay.value || !biliResumeGuard) return
+  if (!biliResumeGuard) return
   const g = biliResumeGuard
   if (Date.now() > g.until) {
     biliResumeGuard = null
@@ -7154,6 +7167,17 @@ function applyResume(ev?: { duration?: number }) {
     target = ret.pos
     label = '继续播放'
   }
+  // 沉浸流预览的实时进度优先级最高：用户点画面就是从这里无缝接上，
+  // 不能被历史续播或源站起播点覆盖。只消费一次，见 feedStartAt 注释。
+  let usedFeedStart = false
+  if (feedStartAt.value > 0) {
+    let feedTarget = feedStartAt.value
+    if (realDur > 0) feedTarget = Math.min(feedTarget, Math.max(0, realDur - 1))
+    target = feedTarget
+    label = '从沉浸预览继续'
+    feedStartAt.value = 0
+    usedFeedStart = true
+  }
   if (target <= 0) return
   lastResumeTarget = target
   /*
@@ -7165,10 +7189,15 @@ function applyResume(ev?: { duration?: number }) {
     label = '转码进度还没到上次位置'
   }
   if (target <= 0) return
+  // 预览带过来的进度不限源一律走补 seek 守卫：实测 site 为 Bili、api 是 csp_Bili
+// 的源同样是 DASH，loadedmetadata 时的 seek 会被初始化重置回 0；
+  // 只靠 isBiliPlay 判断会漏掉这类跨源/代理 DASH 源。
+  const guardSeek = isBiliPlay.value || usedFeedStart
   if (isBiliPlay.value) scheduleBiliResumeSeek(target)
+  else if (usedFeedStart) scheduleBiliResumeSeek(target)
   else player.value?.seekTo(target)
-  if (isBiliPlay.value) {
-    // B 站 DASH 起播可能把 seek 覆盖回 0：等 guard 确认真正落点后再弹提示
+  if (guardSeek) {
+    // B 站/预览 DASH 起播可能把 seek 覆盖回 0：等 guard 确认真正落点后再弹提示
     pendingResumeTip = { at: target, label }
   } else {
     showResumeTip(target, label)

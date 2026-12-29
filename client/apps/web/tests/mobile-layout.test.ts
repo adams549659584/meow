@@ -189,7 +189,8 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(app).toContain("route.name === 'shortPlay'")
     const sp = read('views/ShortPlayView.vue')
     expect(sp).toContain('aria-label="退出沉浸刷剧"')
-    expect(sp).toContain('router.back()')
+    expect(sp).toContain('@click="exitShortPlay"')
+    expect(sp).toContain("router.replace({ name: 'home' })")
     expect(sp).toContain("desktopShell ? 'pl-28 pr-4' : 'px-4'")
   })
 
