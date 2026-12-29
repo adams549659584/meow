@@ -15,6 +15,8 @@
     -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 语音搜索：只在系统真的提供语音识别服务时才会用到（且代码会先问权限）；无服务设备按钮隐藏 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 投屏接收端：不拿 MulticastLock 收不到 SSDP M-SEARCH（WiFi 驱动会过滤多播） -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -39,6 +41,13 @@
     <queries>
         <package android:name="com.meow.runtime.node" />
         <package android:name="com.meow.runtime.python" />
+        <!-- Android 11+ 包可见性：不声明就查不到系统语音识别服务/Activity -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
     </queries>
 
 <application

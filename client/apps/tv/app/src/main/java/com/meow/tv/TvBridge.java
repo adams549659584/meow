@@ -1,10 +1,17 @@
 package com.meow.tv;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Bundle;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.webkit.JavascriptInterface;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -36,13 +43,37 @@ public class TvBridge {
     /** 主线程定时器（转回竖屏后延迟解除方向钉住） */
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
 
+    /** 语音识别权限 / 系统语音 Activity 的请求码（MainActivity 转发结果用）。 */
+    static final int REQ_SPEECH_AUDIO = 0x4D31;
+    static final int REQ_SPEECH_INTENT = 0x4D32;
+
+    /**
+     * 当前存活的桥实例。
+     *
+     * <p>语音识别是异步的：权限弹框和系统语音 Activity 的结果都回到 MainActivity，
+     * 需要靠这个引用把结果递回当前页面。MainActivity 销毁时 shutdown() 清掉。
+     */
+    private static volatile TvBridge sInstance;
+    private SpeechRecognizer speechRecognizer;
+
     TvBridge(Activity activity) {
         this.activity = activity;
+        sInstance = this;
     }
 
     TvBridge(Activity activity, android.webkit.WebView webView) {
         this.activity = activity;
         this.webView = webView;
+        sInstance = this;
+    }
+
+    static void shutdown() {
+        TvBridge b = sInstance;
+        sInstance = null;
+        if (b != null) {
+            b.activity.runOnUiThread(b::destroySpeechRecognizer);
+        }
+        RemoteInputServer.stop();
     }
 
     /**
@@ -1047,6 +1078,233 @@ public class TvBridge {
     public String pushToken() {
         if (!trustedOrigin()) return "";
         return PushServer.isRunning() ? PushServer.token() : "";
+    }
+
+    /**
+     * 启动搜索页「手机扫码输入」服务，返回手机要打开的地址（未连 WiFi/启动失败为空串）。
+     *
+     * <p>手机提交后通过 {@code window.__meowTvRemoteInput(text)} 回推页面，
+     * 由搜索页把关键词填进输入框并直接发起搜索。服务只在扫码弹层打开时运行。
+     */
+    @JavascriptInterface
+    public String remoteInputStart() {
+        if (!trustedOrigin()) return "";
+        RemoteInputServer.OnInput cb = text -> {
+            final String value = text == null ? "" : text;
+            activity.runOnUiThread(() -> {
+                try {
+                    android.webkit.WebView w = webView;
+                    if (w == null) return;
+                    String js = "(function(){var f=window.__meowTvRemoteInput;"
+                            + "if(typeof f==='function')f(" + JSONObject.quote(value) + ");})()";
+                    w.evaluateJavascript(js, null);
+                } catch (Throwable ignored) {
+                }
+            });
+        };
+        return RemoteInputServer.start(cb);
+    }
+
+    /** 关闭搜索页「手机扫码输入」服务（弹层关闭/离开搜索页）。 */
+    @JavascriptInterface
+    public void remoteInputStop() {
+        if (!trustedOrigin()) return;
+        RemoteInputServer.stop();
+    }
+
+    /** 搜索页手机扫码输入的令牌（供弹层展示手输）。 */
+    @JavascriptInterface
+    public String remoteInputToken() {
+        if (!trustedOrigin()) return "";
+        return RemoteInputServer.token();
+    }
+
+    /**
+     * 系统语音识别是否可用（对齐 Fongmi：没有接收端就隐藏麦克风按钮，不摆死按钮）。
+     *
+     * <p>两条路都认：设备上装了 RecognitionService（SpeechRecognizer 直连），
+     * 或有一个能处理 ACTION_RECOGNIZE_SPEECH 的系统 Activity。
+     */
+    @JavascriptInterface
+    public boolean speechAvailable() {
+        if (!trustedOrigin()) return false;
+        return canRecognize();
+    }
+
+    private boolean canRecognize() {
+        try {
+            if (SpeechRecognizer.isRecognitionAvailable(activity)) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .resolveActivity(activity.getPackageManager()) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 启动语音输入。有系统识别服务时走 SpeechRecognizer（需 RECORD_AUDIO），
+     * 否则拉起系统语音 Activity。结果通过 {@code window.__meowTvSpeechResult(text)}
+     * 回推页面；取消/出错回推空串。
+     */
+    @JavascriptInterface
+    public boolean startSpeech() {
+        if (!trustedOrigin()) return false;
+        activity.runOnUiThread(() -> {
+            if (!canRecognize()) {
+                emitSpeechResult("");
+                return;
+            }
+            boolean direct;
+            try {
+                direct = SpeechRecognizer.isRecognitionAvailable(activity);
+            } catch (Throwable t) {
+                direct = false;
+            }
+            if (direct) {
+                if (activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    activity.requestPermissions(
+                            new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_SPEECH_AUDIO);
+                    return;
+                }
+                beginSpeechRecognizer();
+            } else {
+                launchSpeechIntent();
+            }
+        });
+        return true;
+    }
+
+    private void beginSpeechRecognizer() {
+        destroySpeechRecognizer();
+        try {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(activity);
+            speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                @Override
+                public void onReadyForSpeech(Bundle params) {
+                }
+
+                @Override
+                public void onBeginningOfSpeech() {
+                }
+
+                @Override
+                public void onRmsChanged(float rmsdB) {
+                }
+
+                @Override
+                public void onBufferReceived(byte[] buffer) {
+                }
+
+                @Override
+                public void onEndOfSpeech() {
+                }
+
+                @Override
+                public void onError(int error) {
+                    emitSpeechResult("");
+                }
+
+                @Override
+                public void onResults(Bundle results) {
+                    String text = "";
+                    try {
+                        ArrayList<String> list = results == null ? null
+                                : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        if (list != null && !list.isEmpty()) {
+                            text = list.get(0) == null ? "" : list.get(0);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    emitSpeechResult(text);
+                }
+
+                @Override
+                public void onPartialResults(Bundle partialResults) {
+                }
+
+                @Override
+                public void onEvent(int eventType, Bundle params) {
+                }
+            });
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            speechRecognizer.startListening(intent);
+        } catch (Throwable t) {
+            destroySpeechRecognizer();
+            emitSpeechResult("");
+        }
+    }
+
+    private void launchSpeechIntent() {
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+            activity.startActivityForResult(intent, REQ_SPEECH_INTENT);
+        } catch (Throwable t) {
+            emitSpeechResult("");
+        }
+    }
+
+    private void destroySpeechRecognizer() {
+        try {
+            if (speechRecognizer != null) {
+                speechRecognizer.destroy();
+            }
+        } catch (Throwable ignored) {
+        }
+        speechRecognizer = null;
+    }
+
+    private void emitSpeechResult(String text) {
+        final String value = text == null ? "" : text;
+        activity.runOnUiThread(() -> {
+            try {
+                android.webkit.WebView w = webView;
+                if (w == null) return;
+                String js = "(function(){var f=window.__meowTvSpeechResult;"
+                        + "if(typeof f==='function')f(" + JSONObject.quote(value) + ");})()";
+                w.evaluateJavascript(js, null);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    static boolean handleSpeechPermissionResult(int requestCode, int[] grantResults) {
+        if (requestCode != REQ_SPEECH_AUDIO) return false;
+        final TvBridge b = sInstance;
+        if (b == null) return true;
+        boolean granted = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
+            b.activity.runOnUiThread(b::beginSpeechRecognizer);
+        } else {
+            b.emitSpeechResult("");
+        }
+        return true;
+    }
+
+    static boolean handleSpeechActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQ_SPEECH_INTENT) return false;
+        TvBridge b = sInstance;
+        String text = "";
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            try {
+                ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                if (list != null && !list.isEmpty()) {
+                    text = list.get(0) == null ? "" : list.get(0);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (b != null) b.emitSpeechResult(text);
+        return true;
     }
 
     /**

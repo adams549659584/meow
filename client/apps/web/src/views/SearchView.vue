@@ -76,6 +76,7 @@ import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
 import PosterCard from '@/components/common/PosterCard.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
+import TvSearchKeyboard from '@/components/common/TvSearchKeyboard.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { useAppStore } from '@/stores/app'
 import { getPrefs } from '@/stores/prefs'
@@ -85,10 +86,22 @@ import {
   removeSearchHistory,
   clearSearchHistory,
 } from '@/stores/searchHistory'
-import { hasNativeInput, nativeInputText, shouldUseNativeInput, beginInlineInput } from '@/api/nativeBridge'
+import {
+  beginInlineInput,
+  hasNativeInput,
+  nativeInputText,
+  shouldUseNativeInput,
+  tvRemoteInputStart,
+  tvRemoteInputStop,
+  tvRemoteInputToken,
+  tvSpeechAvailable,
+  tvStartSpeech,
+} from '@/api/nativeBridge'
+import { qrSvg } from '@/utils/qr'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { isScoreRemarks } from '@/utils/remarks'
-import { isTvEnv, isWideLayout } from '@/compat/shell'
+import { isTvEnv, isTvShell, isWideLayout } from '@/compat/shell'
+import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
 import { fetchBiliSearchSuggest } from '@/api/bili'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
@@ -199,6 +212,123 @@ watch(keyword, (val) => {
 })
 /** 搜索框（进页面自动聚焦，见 onMounted） */
 const inputEl = ref<HTMLInputElement | null>(null)
+/**
+ * TV 横屏搜索内置键盘（仅 TV 横屏显示）。
+ *
+ * 复用播放页返回键的方向判据（不跟 pointerSeen，避免旋转后状态粘住）：
+ * TV 横屏返回键隐藏 → 显示页面键盘；TV 竖屏和其他端保持系统输入法。
+ */
+const tvKeyboardRef = ref<InstanceType<typeof TvSearchKeyboard> | null>(null)
+/** 系统是否真的提供语音识别接收端：没有就隐藏语音键（与 Fongmi CustomMic 同判据） */
+const speechAvailable = ref(false)
+const speechBusy = ref(false)
+let speechTimer = 0
+
+function refreshSpeechAvailability(): void {
+  speechAvailable.value = tvSpeechAvailable()
+}
+
+function startSpeechInput(): void {
+  if (!speechAvailable.value || speechBusy.value) return
+  speechBusy.value = true
+  window.clearTimeout(speechTimer)
+  // 系统语音回调可能因用户切走/系统异常不回，给按钮一个兜底复位
+  speechTimer = window.setTimeout(() => {
+    speechBusy.value = false
+  }, 15000)
+  if (!tvStartSpeech()) {
+    window.clearTimeout(speechTimer)
+    speechBusy.value = false
+  }
+}
+
+function onTvSpeechResult(text: unknown): void {
+  window.clearTimeout(speechTimer)
+  speechBusy.value = false
+  const k = typeof text === 'string' ? text.trim() : ''
+  if (!k) return
+  keyword.value = k
+  biliSuggest.value = []
+}
+
+/** 手机扫码输入（Fongmi 同款）：电视开临时局域网页 + 二维码，手机提交后直接发起搜索 */
+const remoteOpen = ref(false)
+const remoteUrl = ref('')
+const remoteToken = ref('')
+const remoteMsg = ref('')
+const remoteCloseBtn = ref<HTMLButtonElement | null>(null)
+
+function focusRemoteDialog(): void {
+  const el = remoteCloseBtn.value
+  if (!el) return
+  const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+  if (document.documentElement.dataset.tv === '1' && typeof w.__meowTvFocus === 'function') {
+    w.__meowTvFocus(el, true)
+  } else {
+    try {
+      el.focus()
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+function openRemoteInput(): void {
+  remoteOpen.value = true
+  remoteUrl.value = ''
+  remoteToken.value = ''
+  remoteMsg.value = ''
+  const url = tvRemoteInputStart()
+  if (!url) {
+    remoteMsg.value = '启动失败：确认电视已连上 Wi-Fi'
+    void nextTick(focusRemoteDialog)
+    return
+  }
+  remoteUrl.value = url
+  remoteToken.value = tvRemoteInputToken()
+  void nextTick(focusRemoteDialog)
+}
+
+function closeRemoteInput(): void {
+  tvRemoteInputStop()
+  remoteOpen.value = false
+  remoteUrl.value = ''
+  remoteToken.value = ''
+  remoteMsg.value = ''
+  void nextTick(() => {
+    if (tvLandscape.value && tvKeyboardOpen.value) tvKeyboardRef.value?.focusFirst()
+    else tvFocusInput()
+  })
+}
+
+function onRemoteInput(text: unknown): void {
+  if (!remoteOpen.value) return
+  const k = typeof text === 'string' ? text.trim() : ''
+  if (!k) return
+  keyword.value = k
+  biliSuggest.value = []
+  closeRemoteInput()
+  submit()
+}
+
+/** App.vue 的 TV 返回键会向 document 派发 Escape 来关模态；弹层必须自己接住 */
+function onSearchKeydown(ev: KeyboardEvent): void {
+  if (ev.key !== 'Escape' || !remoteOpen.value) return
+  ev.preventDefault()
+  closeRemoteInput()
+}
+function computeTvLandscape(): boolean {
+  return isTvShell() && !showPlayerBackButton(isTvShell(), false, isBigScreenLandscape())
+}
+const tvLandscape = ref(computeTvLandscape())
+/** 空闲态 TV 横屏默认展开页面键盘；搜索态自动收起，避免挤占结果区 */
+const tvKeyboardOpen = ref(tvLandscape.value && !wd.value.trim())
+function syncTvLandscape() {
+  const next = computeTvLandscape()
+  if (next === tvLandscape.value) return
+  tvLandscape.value = next
+  tvKeyboardOpen.value = next && !wd.value.trim()
+}
 /** 结果区锚点：手机上提交搜索后把结果滚进视野（键盘收起后不用手再滑一下） */
 const resultsAnchor = ref<HTMLElement | null>(null)
 /** 只有「用户主动提交」才自动滚；从详情返回不抢 useReturnRestore 的恢复 */
@@ -998,6 +1128,14 @@ watch(list, () => void nextTick(observeMore))
  */
 const idle = computed(() => !wd.value.trim())
 
+// TV 横屏：提交搜索收起键盘后，返回/清空回到空闲态时重新展开并聚焦搜索框
+watch(idle, (isIdle) => {
+  if (isIdle && tvLandscape.value) {
+    tvKeyboardOpen.value = true
+    void nextTick(() => tvFocusInput())
+  }
+})
+
 /**
  * 热播榜的三个分类（豆瓣固定 id）。
  *
@@ -1066,6 +1204,7 @@ function searchByName(name: string) {
 function submit() {
   const k = keyword.value.trim()
   if (!k) return
+  if (tvLandscape.value) tvKeyboardOpen.value = false
   /*
    * 提交即收键盘（2026-11-12）：Android 上 IME 不收起就一直盖着下半屏，
    * 结果出来了也只能看到第一行。blur 之后键盘自行落下，不必用户再点一下。
@@ -1077,6 +1216,43 @@ function submit() {
   router.push({ name: 'search', query: { wd: k } })
 }
 
+/** TV：只画虚拟焦点框，不聚焦真实 input，避免顺带把系统输入法弹出来 */
+function tvFocusInput() {
+  const el = inputEl.value
+  if (!el) return
+  const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+  if (document.documentElement.dataset.tv === '1' && typeof w.__meowTvFocus === 'function') {
+    w.__meowTvFocus(el, true)
+    return
+  }
+  try {
+    el.focus()
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** TV 横屏：收起页面键盘并聚焦搜索框（仍可用系统输入法键再打开系统输入法） */
+function closeTvKeyboard() {
+  tvKeyboardOpen.value = false
+  void nextTick(() => tvFocusInput())
+}
+
+/** TV 横屏：切回系统原生输入法（语音、生僻字或用户习惯自带输入法时用） */
+function openSystemIme() {
+  tvKeyboardOpen.value = false
+  void nextTick(() => {
+    const el = inputEl.value
+    if (el) beginInlineInput(el)
+  })
+}
+
+function onTvKeyboardConfirm(v: string) {
+  keyword.value = (v || '').trim()
+  tvKeyboardOpen.value = false
+  if (keyword.value) submit()
+}
+
 /**
  * TV：遥控器 ok 落在搜索框上时的输入处理。
  *
@@ -1085,12 +1261,21 @@ function submit() {
  *   · 不会被遮（这个搜索框在页面上方）→ 就地聚焦 + 弹系统输入法，
  *     打完字按搜索/回车直接提交，不多一步确认
  *
+ * TV 横屏额外有页面拼音键盘：默认展开，不弹系统输入法；
+ * 竖屏 TV 和手机/PC 不走这里，仍保持原来的原生输入法逻辑。
+ *
  * 为什么要在这里判断而不是交给 tv-nav：标了 `data-tv-input-owner` 的元素
  * 由页面全权处理（tv-nav 只 click）。搜索框需要"打完字立刻提交"，
  * 而提交逻辑在页面里，所以判断也必须在页面里，用同一个公共判据保证一致。
  */
 function onSearchClick(ev: MouseEvent) {
   if (!isTvEnv()) return
+  if (tvLandscape.value) {
+    ev.preventDefault()
+    tvKeyboardOpen.value = true
+    void nextTick(() => tvKeyboardRef.value?.focusFirst())
+    return
+  }
   if (!hasNativeInput()) return
   const el = ev.currentTarget as HTMLElement | null
   if (!shouldUseNativeInput(el)) {
@@ -1161,6 +1346,16 @@ watch(
 function handleTvBackHere(): boolean {
   // 只在搜索页生效：万一有卸载时序残留，也不能在详情页吃掉返回
   if (route.name !== 'search') return false
+  // 手机扫码弹层打开时，返回先关弹层并停掉临时服务
+  if (remoteOpen.value) {
+    closeRemoteInput()
+    return true
+  }
+  // TV 横屏键盘展开时，第一次返回先收起键盘，第二次才退出搜索页
+  if (tvLandscape.value && tvKeyboardOpen.value) {
+    closeTvKeyboard()
+    return true
+  }
   if (!idle.value) {
     keyword.value = ''
     void router.replace({ name: 'search' })
@@ -1180,6 +1375,11 @@ onMounted(() => {
     void nextTick(() => {
       const el = inputEl.value
       if (!el) return
+      // TV 横屏由页面键盘接管输入，别用真实 focus 把系统输入法带出来
+      if (tvLandscape.value) {
+        tvFocusInput()
+        return
+      }
       try {
         el.focus({ preventScroll: true })
       } catch {
@@ -1191,11 +1391,39 @@ onMounted(() => {
       }
     })
   }
-  ;(window as unknown as { __meowTvPageBack?: () => boolean }).__meowTvPageBack =
-    handleTvBackHere
+  window.addEventListener('resize', syncTvLandscape, { passive: true })
+  window.addEventListener('orientationchange', syncTvLandscape)
+  document.addEventListener('keydown', onSearchKeydown)
+  const tvWin = window as unknown as {
+    __meowTvPageBack?: () => boolean
+    __meowTvRemoteInput?: (text: string) => void
+    __meowTvSpeechResult?: (text: string) => void
+  }
+  tvWin.__meowTvRemoteInput = onRemoteInput
+  tvWin.__meowTvSpeechResult = onTvSpeechResult
+  tvWin.__meowTvPageBack = handleTvBackHere
+  // 系统语音接收端是静态能力，进页面问一次即可（设备没有则语音键不渲染）
+  refreshSpeechAvailability()
   // App 的 watch(route.path) 早于本组件 onMounted，必须回头通知它重算接管者
   window.dispatchEvent(new Event('meow:tv-pageback'))
 })
+
+function cleanupTvSearchHooks(): void {
+  tvRemoteInputStop()
+  window.clearTimeout(speechTimer)
+  window.removeEventListener('resize', syncTvLandscape)
+  window.removeEventListener('orientationchange', syncTvLandscape)
+  document.removeEventListener('keydown', onSearchKeydown)
+  const tvWin = window as unknown as {
+    __meowTvPageBack?: () => boolean
+    __meowTvRemoteInput?: (text: string) => void
+    __meowTvSpeechResult?: (text: string) => void
+  }
+  if (tvWin.__meowTvPageBack === handleTvBackHere) tvWin.__meowTvPageBack = undefined
+  if (tvWin.__meowTvRemoteInput === onRemoteInput) tvWin.__meowTvRemoteInput = undefined
+  if (tvWin.__meowTvSpeechResult === onTvSpeechResult) tvWin.__meowTvSpeechResult = undefined
+  window.dispatchEvent(new Event('meow:tv-pageback'))
+}
 
 onBeforeUnmount(() => {
   // 离开前把当前部分结果和 taskId 留进会话缓存，返回时直接接上/恢复
@@ -1205,9 +1433,7 @@ onBeforeUnmount(() => {
   hotSeq++
   posterRound++
   posterQueue.length = 0
-  const w = window as unknown as { __meowTvPageBack?: () => boolean }
-  if (w.__meowTvPageBack === handleTvBackHere) w.__meowTvPageBack = undefined
-  window.dispatchEvent(new Event('meow:tv-pageback'))
+  cleanupTvSearchHooks()
   moreObserver?.disconnect()
   moreObserver = null
   renderObserver?.disconnect()
@@ -1276,6 +1502,20 @@ onBeforeUnmount(() => {
         搜索
       </button>
     </form>
+
+    <!-- TV 横屏搜索内置拼音键盘：仅 TV 横屏显示，竖屏 TV 与其他端保持系统输入法 -->
+    <TvSearchKeyboard
+      v-if="tvLandscape && tvKeyboardOpen"
+      ref="tvKeyboardRef"
+      v-model="keyword"
+      :speech-available="speechAvailable"
+      :speech-busy="speechBusy"
+      @confirm="onTvKeyboardConfirm"
+      @close="closeTvKeyboard"
+      @system="openSystemIme"
+      @remote="openRemoteInput"
+      @speech="startSpeechInput"
+    />
 
     <!-- B 站搜索联想词（输入时下方展示，点选即搜） -->
     <div
@@ -1797,6 +2037,57 @@ onBeforeUnmount(() => {
     </div>
     </template>
   </div>
+
+  <!-- 手机扫码输入：临时局域网页 + 二维码；手机提交后直接切到搜索态 -->
+  <Teleport to="body">
+    <div
+      v-if="remoteOpen"
+      class="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 p-4"
+      @click.self="closeRemoteInput"
+    >
+      <div
+        data-tv-scope
+        class="w-full max-w-[27rem] rounded-2xl border border-line bg-elevated p-5 text-ink shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label="手机扫码输入"
+      >
+        <div class="flex items-center gap-2">
+          <span class="text-[15px] font-medium">手机扫码输入搜索词</span>
+          <button
+            ref="remoteCloseBtn"
+            type="button"
+            data-tv-first
+            class="ml-auto rounded-lg border border-line px-3 py-1.5 text-[12px] text-ink-2 hover:border-accent hover:text-ink"
+            @click="closeRemoteInput"
+          >
+            关闭
+          </button>
+        </div>
+        <p
+          v-if="remoteMsg"
+          class="mt-4 rounded-lg bg-card px-3 py-3 text-center text-[13px] text-hot"
+        >
+          {{ remoteMsg }}
+        </p>
+        <template v-else>
+          <div class="mt-4 flex justify-center">
+            <div class="rounded-xl bg-white p-2.5" v-html="qrSvg(remoteUrl, 188)"></div>
+          </div>
+          <p
+            v-if="remoteToken"
+            class="mt-2 text-center font-mono text-[12px] tracking-widest text-ink-3"
+          >
+            令牌 {{ remoteToken }}
+          </p>
+          <p class="mt-3 text-center text-[12px] leading-relaxed text-ink-3">
+            手机和电视连同一个 Wi-Fi，扫码后输入片名或关键词，点「发送到电视」就会直接搜索。
+          </p>
+          <p class="mt-1 break-all text-center text-[11px] text-ink-3">{{ remoteUrl }}</p>
+        </template>
+      </div>
+    </div>
+  </Teleport>
 
 </template>
 

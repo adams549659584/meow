@@ -65,6 +65,13 @@ interface MeowTvBridge {
    * 老壳没有这个方法，调用处静默跳过。
    */
   setUiTheme?(json: string): void
+  /** 搜索页手机扫码输入（TV 新壳才有；老壳缺失时按钮给出说明） */
+  remoteInputStart?(): string
+  remoteInputStop?(): void
+  remoteInputToken?(): string
+  /** 系统语音识别是否可用（无接收端时 false，搜索键盘不显示麦克风按钮） */
+  speechAvailable?(): boolean
+  startSpeech?(): boolean
 }
 
 /**
@@ -493,6 +500,65 @@ export function beginInlineInput(el: HTMLElement | null): void {
     if (b && typeof b.showIme === 'function') b.showIme()
   } catch {
     /* 老壳没有这个方法：退化成只有聚焦 */
+  }
+}
+
+/** 启动搜索页「手机扫码输入」服务；返回手机页 URL，失败/老壳为空串 */
+export function tvRemoteInputStart(): string {
+  try {
+    const b = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (!b || typeof b.remoteInputStart !== 'function') return ''
+    const u = b.remoteInputStart()
+    return typeof u === 'string' ? u : ''
+  } catch {
+    return ''
+  }
+}
+
+/** 停止搜索页「手机扫码输入」服务 */
+export function tvRemoteInputStop(): void {
+  try {
+    const b = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (b && typeof b.remoteInputStop === 'function') b.remoteInputStop()
+  } catch {
+    /* 关不掉也不影响页面 */
+  }
+}
+
+/** 搜索页「手机扫码输入」当前令牌（展示手输用） */
+export function tvRemoteInputToken(): string {
+  try {
+    const b = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (!b || typeof b.remoteInputToken !== 'function') return ''
+    const t = b.remoteInputToken()
+    return typeof t === 'string' ? t : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 系统语音识别是否可用。
+ * 与 Fongmi CustomMic 同一判据：没有系统识别服务时隐藏麦克风，而不是摆一个点了没反应的按钮。
+ */
+export function tvSpeechAvailable(): boolean {
+  try {
+    const b = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (!b || typeof b.speechAvailable !== 'function') return false
+    return !!b.speechAvailable()
+  } catch {
+    return false
+  }
+}
+
+/** 启动系统语音输入（结果由原生回调 window.__meowTvSpeechResult） */
+export function tvStartSpeech(): boolean {
+  try {
+    const b = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (!b || typeof b.startSpeech !== 'function') return false
+    return b.startSpeech() !== false
+  } catch {
+    return false
   }
 }
 

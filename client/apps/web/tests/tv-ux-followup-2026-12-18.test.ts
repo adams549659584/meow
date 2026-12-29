@@ -18,12 +18,15 @@ const PLAYER = readFileSync(
 )
 const SERVER = readFileSync(join(ROOT, 'server/host/src/shared/ApiServer.java'), 'utf8')
 
-describe('TV 搜索输入恢复原生输入法', () => {
-  it('SearchView 走 nativeBridge 原生输入，不再挂内置键盘', () => {
+describe('TV 搜索输入：横屏页面键盘 + 其他端原生输入法', () => {
+  it('SearchView 保留 nativeBridge 原生输入；内置拼音键盘只在 TV 横屏展开', () => {
     expect(SEARCH).toContain("from '@/api/nativeBridge'")
     expect(SEARCH).toContain('beginInlineInput(el)')
     expect(SEARCH).toContain("nativeInputText('搜索影片'")
-    expect(SEARCH).not.toContain('TvSearchKeyboard')
+    expect(SEARCH).toContain('TvSearchKeyboard')
+    expect(SEARCH).toContain('tvLandscape && tvKeyboardOpen')
+    expect(SEARCH).toContain('isBigScreenLandscape')
+    expect(SEARCH).toContain('showPlayerBackButton(isTvShell(), false, isBigScreenLandscape())')
     expect(SEARCH).not.toContain(':readonly="tvMode"')
   })
 })
