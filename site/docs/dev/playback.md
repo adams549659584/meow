@@ -357,6 +357,15 @@ export const RATE_RESTORE_BUFFER_SEC = 20    // 缓冲到 20 s 才恢复倍速
   启动前按 `nativeCaps` 选路（§二）与这条运行期兜底是两条独立路径。
 - 新增错误码/映射先改 `playError.ts`，再跑 `play-error-contract.test.ts` 与全量 `npx vitest run`。
 
+## 十、1.7.0 播放周边
+
+- 无痕播放：`stores/recordPolicy.ts` 统一拦截历史 / 进度写入，与私密空间共用同一套记录策略；入口在播放页右上角快捷开关与「更多」菜单，小窗 / TV 不额外挤占顶部焦点。
+- 按集数定时：在 `stores/powerTimer.ts` 的时间条件外增加按集数触发，到点只执行 `pause`，不改系统电源动作；提示条显示剩余集数与取消。
+- 多季自动接续：只使用源数据明确返回的分季 / 季列表，当前季末集完成时按自动连播策略进入下一季第 1 集；不靠标题猜季。
+- 播放诊断面板：播放页「更多 → 播放信息」读取当前播放器实时状态（分辨率、内核 / 解析、音轨、缓冲、丢帧、请求 / 成功、码率、起播耗时、重试、线路 / 源、弹幕在场数）。
+- 海报失败统计：`DiagnosticsView.vue` 指标页按失败原因聚合；与播放诊断分开，前者用于看海报链路，后者用于看当前这一集。
+- 低内核兼容：投影仪 Chromium 66 需要 `legacyPolyfills.ts` 的 `AbortSignal.timeout` 等 polyfill；海报区焦点与菜单键重试在 `tv-nav.js` / `legacy-css.css` 做降级，MuMu TV 正常不代表投影仪正常，必须真机验证。
+
 ## 相关
 
 - 弹幕同步：[弹幕](./danmaku.md)

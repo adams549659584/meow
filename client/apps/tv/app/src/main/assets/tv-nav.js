@@ -216,6 +216,14 @@
 
   function visible(el) {
     if (!el || !el.getBoundingClientRect) return false
+    /*
+     * 折叠的 <details> 里的控件在 Chromium 仍保留几何矩形，getComputedStyle
+     * 也还是 block/visible；不排除的话设置页「高级存储设置」收起后，里面
+     * 隐藏的输入框会混进候选并把后面的「打开私密空间」挤掉/跳过（实测 TV）。
+     * summary 本身是开关，仍然可见。
+     */
+    var closed = el.closest ? el.closest('details:not([open])') : null
+    if (closed && !(el.tagName === 'SUMMARY' && el.parentElement === closed)) return false
     var r = el.getBoundingClientRect()
     if (r.width < 2 || r.height < 2) return false
     var st = getComputedStyle(el)
@@ -1605,8 +1613,32 @@
      */
     if (dir === 'down' && marked && marked.closest('.app-header')
         && !marked.closest('[data-tv-scope]')) {
-      var firstContent = firstContentInScrollHost(items())
+      var allHeaderDown = items()
+      var firstContent = firstContentInScrollHost(allHeaderDown)
       if (firstContent) {
+        /*
+         * 顶栏与主滚动区之间还可能有一行“无列归属”的页面级控件——设置页
+         * 顶部的「指南 + 搜索设置项」就是典型。旧逻辑直接跳进滚动区首项，
+         * 会把搜索框整行跳过（用户反馈：顶栏按下直接到配置区）。
+         * 先尝试落到滚动区上方、非左右栏里的控件；没有再回内容区首项。
+         */
+        var host = contentScrollHost()
+        var firstTop = firstContent.getBoundingClientRect().top
+        var aboveContent = allHeaderDown.filter(function (x) {
+          if (x === marked) return false
+          if (x.closest && x.closest('.app-header')) return false
+          if (colOf(x)) return false
+          if (host && host.contains(x)) return false
+          return x.getBoundingClientRect().top < firstTop - 4
+        })
+        var abovePick = aboveContent.length
+          ? scan(aboveContent, marked, 'down', false)
+          : null
+        if (abovePick) {
+          userMoved = true
+          highlight(abovePick)
+          return true
+        }
         userMoved = true
         highlight(firstContent)
         return true

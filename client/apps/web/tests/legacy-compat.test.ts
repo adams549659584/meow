@@ -466,6 +466,7 @@ describe('运行时 API 补丁', () => {
       "'at'",
       'matchAll',
       'fromEntries',
+      'AbortSignalAny.timeout',
     ]) {
       expect(POLY, `补丁缺少 ${api}`).toContain(api)
     }
@@ -518,6 +519,7 @@ describe('新 API 使用门禁（Chromium 66）', () => {
     { api: 'String.prototype.replaceAll', pattern: /\.replaceAll\s*\(/, marker: 'replaceAll', since: 85 },
     { api: 'Array.prototype.findLast', pattern: /\.findLast(Index)?\s*\(/, marker: 'findLast', since: 97 },
     { api: 'Promise.any', pattern: /Promise\.any\s*\(/, marker: "'any'", since: 85 },
+    { api: 'AbortSignal.timeout', pattern: /AbortSignal\.timeout\s*\(/, marker: 'AbortSignalAny.timeout', since: 103 },
     { api: 'structuredClone', pattern: /\bstructuredClone\s*\(/, marker: '@@none@@', since: 98 },
     { api: 'Object.groupBy', pattern: /Object\.groupBy\s*\(/, marker: '@@none@@', since: 117 },
     { api: 'Array.prototype.toSorted', pattern: /\.toSorted\s*\(/, marker: '@@none@@', since: 110 },
@@ -583,6 +585,12 @@ describe('legacy 层：海报角标（Chrome 66）', () => {
     expect(handwritten).toContain('top: 0.375rem;')
     expect(handwritten).toContain(
       "html[data-legacy-css='1'] .poster-badge--score.poster-badge--after-action",
+    )
+  })
+
+  it('海报覆盖按钮在 legacy 层显式撑满（Chromium 66 绝对定位 button 会按固有宽度缩成 0）', () => {
+    expect(handwritten).toContain(
+      "html[data-legacy-css='1'] [data-poster-card-action] { width: 100%; height: 100%; }",
     )
   })
 })

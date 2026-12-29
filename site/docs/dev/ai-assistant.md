@@ -431,6 +431,8 @@ TV 用 SharedPreferences），不要只给 LLM key 单独上一套。
 （`SettingsView` 的 `syncRelaySwitch`，失败不报错——PC/TV 根本用不到 relay 时
 同步无意义），policy 字段保留给自建实例强制关闭。
 
+1.7.0 兼容补丁：旧 WebView（如投影仪 Chromium 66）没有 `AbortSignal.timeout`，原先发消息会立刻报 `AbortSignal.timeout is not a function`、连 relay 请求都发不出；现在由 `compat/legacyPolyfills.ts` 在应用入口补齐，`legacy-compat.test.ts` 锁住。错误文案也拆开了：404 是后端没有 `/api/llm/relay` 或反代没转发，`relay disabled` 是后端 policy 未开（设置页「启用」会自动同步），不要混成同一条。
+
 **未配置时面板仍可用**：显示"仅本地判断"徽标，诊断结论照常输出（规则层不依赖
 LLM），不要做成"没配 key 就禁用"。
 

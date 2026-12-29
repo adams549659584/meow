@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { resolveForm } from '../src/compat/deviceProfile'
-import { isMobileForm } from '../src/compat/deviceForm'
+import { isMobileForm, isTvLargeLandscape } from '../src/compat/deviceForm'
 
 const ROOT = join(__dirname, '..')
 const SRC = join(ROOT, 'src')
@@ -196,6 +196,41 @@ describe('④ iOS 壳身份（IPA 内嵌 JVM 网关）', () => {
       .filter((p) => /\.(ts|vue)$/.test(p))
       .filter((p) => /export function isIosShell\s*\(/.test(readFileSync(p, 'utf8')))
     expect(defs.map((p) => relative(SRC, p).split('\\').join('/'))).toEqual(['compat/shell.ts'])
+  })
+
+  it('HomeView 沉浸刷剧入口会随旋转/resize 刷新，不缓存旧形态', () => {
+    const home = readFileSync(join(SRC, 'views', 'HomeView.vue'), 'utf8')
+    expect(home).not.toContain("formOf() !== 'tv-large'")
+    expect(home).toContain('isTvLargeLandscape()')
+    expect(home).toContain('syncTvLargeViewport')
+    expect(home).toContain("addEventListener('resize', syncTvLargeViewport")
+    expect(home).toContain("addEventListener('orientationchange', syncTvLargeViewport")
+  })
+
+  it('isTvLargeLandscape：TV 横屏大屏恒为 true，不依赖会随转屏误报的 any-pointer', () => {
+    const root = document.documentElement
+    const oldShell = root.dataset.shell
+    const oldW = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    const oldH = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    const setSize = (w: number, h: number) => {
+      Object.defineProperty(window, 'innerWidth', { value: w, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: h, configurable: true })
+    }
+    try {
+      root.dataset.shell = 'tv'
+      setSize(1138, 640)
+      expect(isTvLargeLandscape()).toBe(true)
+      setSize(640, 1138)
+      expect(isTvLargeLandscape()).toBe(false)
+      root.dataset.shell = 'web'
+      setSize(1138, 640)
+      expect(isTvLargeLandscape()).toBe(false)
+    } finally {
+      if (oldShell === undefined) delete root.dataset.shell
+      else root.dataset.shell = oldShell
+      if (oldW) Object.defineProperty(window, 'innerWidth', oldW)
+      if (oldH) Object.defineProperty(window, 'innerHeight', oldH)
+    }
   })
 
   it('isMobileForm：phone/tablet 是移动端，desktop/tv-large 不是', () => {

@@ -130,6 +130,47 @@
         }
       })()
     </script>
+    <!--
+      TV 壳启动探针用的早期错误钩子：必须在模块脚本之前注册。
+      如果主 bundle 解析/执行失败（例如老 WebView 缺运行时 API），
+      此时 Vue 还不会安装诊断钩子；这条内联脚本负责把第一条异常留给壳，
+      原生「页面启动失败」页才能显示具体原因而不是只有黑屏。
+    -->
+    <script>
+      ;(function () {
+        try {
+          window.__meowBootError = ''
+          window.addEventListener(
+            'error',
+            function (e) {
+              try {
+                if (window.__meowBootError) return
+                var msg = (e && (e.message || (e.error && e.error.message))) || '脚本错误'
+                var rawSrc = e && (e.filename || (e.target && e.target.src))
+                var src = rawSrc ? String(rawSrc).split('/').pop() : ''
+                if (src) msg += ' @ ' + src
+                if (e && e.lineno) msg += ':' + e.lineno
+                window.__meowBootError = String(msg).slice(0, 200)
+              } catch (_) {}
+            },
+            true
+          )
+          window.addEventListener('unhandledrejection', function (e) {
+            try {
+              if (window.__meowBootError) return
+              var r = e && e.reason
+              var msg =
+                r && (r.message || r.name)
+                  ? r.name && r.message
+                    ? r.name + ': ' + r.message
+                    : String(r.message || r.name)
+                  : String(r || 'Promise 错误')
+              window.__meowBootError = String(msg).slice(0, 200)
+            } catch (_) {}
+          })
+        } catch (_) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="app"></div>

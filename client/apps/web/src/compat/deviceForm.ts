@@ -50,6 +50,18 @@ export function isMobileForm(): boolean {
 }
 
 /**
+ * TV 壳的大屏横屏：只认壳身份 + 横屏 + 大屏，不看 any-pointer。
+ *
+ * <p>MuMu TV 实测：转屏后 `(any-pointer: fine)` 会从 false 变成 true，
+ * resolveForm 把 TV 误判成 desktop，沉浸刷剧入口就漏出来了。这里按身份判，
+ * 避开会随转屏翻转的媒体查询。
+ */
+export function isTvLargeLandscape(): boolean {
+  if (typeof window === 'undefined') return false
+  return isTvShell() && isLargeLandscapeViewport()
+}
+
+/**
  * 视口是否横屏（宽 > 高）。
  *
  * <p>播放页「自动转横屏 = 铺满全屏」的判据要用它，避免业务组件里散写

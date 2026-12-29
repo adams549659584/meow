@@ -712,6 +712,11 @@ async function bootstrap() {
   installDesktopPrefsBridge()
   initBossKey()
   createApp(App).use(createPinia()).use(router).mount('#app')
+  try {
+    ;(window as unknown as Record<string, unknown>).__meowBootMounted = true
+  } catch {
+    /* 标记只给 TV 壳启动探针用，失败不影响应用 */
+  }
   // ★ 预热在 mount 之后、空闲时发起（≤1s）：既不抢首屏带宽，
   //   又把"首次进入点了没反应"的裸奔窗口从旧版 3~8s 收到 ~1s。
   warmLazyRoutes()

@@ -24,8 +24,7 @@ import { getWatchSnapshot, snapshotMatchesEpisode, type WatchSnapshot } from '@/
 import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
-import { isLandscapeViewport } from '@/compat/deviceForm'
-import { formOf } from '@/compat/deviceProfile'
+import { isLandscapeViewport, isTvLargeLandscape } from '@/compat/deviceForm'
 import { cleanIntro } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { normalizeFilterMap } from '@/utils/filterCache'
@@ -163,10 +162,17 @@ function preloadDistance(): number {
 }
 
 const site = computed(() => store.current)
-/** 沉浸式竖屏刷剧入口：手机/平板/窄桌面开放；TV 大屏保持详情页 + 遥控器 */
+/**
+ * 沉浸式竖屏刷剧入口：手机/平板/桌面开放；TV 横屏大屏保持详情页 + 遥控器。
+ * 用 ref 响应 resize / 旋转；且不要依赖 any-pointer（MuMu TV 转屏后会误报 fine）。
+ */
+const tvLargeViewport = ref(isTvLargeLandscape())
 const canShortFeed = computed(
-  () => !!site.value && formOf() !== 'tv-large' && (isHongguoKey(site.value) || isBiliSite.value),
+  () => !!site.value && !tvLargeViewport.value && (isHongguoKey(site.value) || isBiliSite.value),
 )
+function syncTvLargeViewport() {
+  tvLargeViewport.value = isTvLargeLandscape()
+}
 /** 后端可用才渲染内容；离线时整块让位给 App 层的离线卡（避免双份错误） */
 const online = computed(() => store.online)
 /** 首屏启动中：显示骨架而不是空白（旧实现 site 为空时直接 return，连骨架都没有） */
@@ -477,6 +483,9 @@ function onResumeVisible(): void {
 }
 
 onMounted(() => {
+  syncTvLargeViewport()
+  window.addEventListener('resize', syncTvLargeViewport, { passive: true })
+  window.addEventListener('orientationchange', syncTvLargeViewport)
   refreshResume()
   // hero 背景图延后一拍（见 heroImgOn 的说明），别跟片墙首屏图抢连接
   window.setTimeout(() => (heroImgOn.value = true), 250)
@@ -509,6 +518,8 @@ if (typeof window !== 'undefined') {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncTvLargeViewport)
+  window.removeEventListener('orientationchange', syncTvLargeViewport)
   clearSilentRetry()
   filterRefreshSeq++
   filterRefreshPending = false

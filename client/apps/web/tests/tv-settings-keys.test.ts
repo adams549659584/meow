@@ -79,4 +79,11 @@ describe('设置页遥控键语义', () => {
     // 手加 .meow-tv-focus 会留下两份 class 或让 tv-nav 的 current 索引错位
     expect(read(NAV), '缺 __meowTvFocus').toContain('window.__meowTvFocus')
   })
+
+  it('tv-nav 排除折叠 details 内的隐藏控件，顶栏下键先落设置搜索行', () => {
+    const nav = read(NAV)
+    expect(nav).toContain("el.closest('details:not([open])')")
+    expect(nav).toContain('aboveContent')
+    expect(nav).toContain("scan(aboveContent, marked, 'down', false)")
+  })
 })

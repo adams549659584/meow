@@ -63,6 +63,13 @@ html[data-legacy-css='1'] .poster-badge--score.poster-badge--after-action {
   right: 2.5rem;
 }
 html[data-legacy-css='1'] .inset-0 { top: 0; right: 0; bottom: 0; left: 0; }
+/*
+ * Chromium 66：绝对定位的空 <button> 即使 left/right 都是 0，仍按按钮固有宽度
+ * 收缩，海报覆盖按钮实测 width=0（height 正常），tv-nav 的 visible() 会把它当不可见，
+ * 导致投影仪首页/搜索/片库/历史都进不了海报区。MuMu 的新内核会拉伸，所以只在低内核暴露。
+ * 显式撑满，和 inset-0 兼容降级配套。
+ */
+html[data-legacy-css='1'] [data-poster-card-action] { width: 100%; height: 100%; }
 html[data-legacy-css='1'] .inset-x-0 { left: 0; right: 0; }
 html[data-legacy-css='1'] .inset-y-0 { top: 0; bottom: 0; }
 html[data-legacy-css='1'] .inset-1 { top: .25rem; right: .25rem; bottom: .25rem; left: .25rem; }

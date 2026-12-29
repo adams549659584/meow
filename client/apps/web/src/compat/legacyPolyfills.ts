@@ -21,6 +21,7 @@
  * | String.prototype.replaceAll| 85      | 文本清洗（预置） |
  * | Array.prototype.findLast   | 97      | 倒查（预置） |
  * | Promise.any                | 85      | 竞速（预置） |
+ * | AbortSignal.timeout        | 103     | AI 模型请求 / fpk 更新 / 代理测试 |
  *
  * 不补的后果不是"样式难看"，而是这些**功能在投影仪上直接报错**。
  *
@@ -185,6 +186,33 @@ export function installLegacyPolyfills(): void {
       }
       return -1
     })
+  }
+
+  // AbortSignal.timeout 是 Chrome 103+；Chromium 66 只有 AbortController。
+  // AI 模型请求、fpk 更新与代理测试都用它，缺了会直接 TypeError。
+  if (typeof AbortSignal !== 'undefined') {
+    const AbortSignalAny = AbortSignal as unknown as { timeout?: AnyFn }
+    if (typeof AbortSignalAny.timeout !== 'function') {
+      defineOn(AbortSignal, 'timeout', function timeout(ms: number): AbortSignal {
+        const controller = new AbortController()
+        const delay = Number(ms)
+        const wait = Number.isFinite(delay) && delay > 0 ? delay : 0
+        setTimeout(() => {
+          try {
+            const reason =
+              typeof DOMException === 'function'
+                ? new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+                : Object.assign(new Error('The operation was aborted due to timeout'), {
+                    name: 'TimeoutError',
+                  })
+            ;(controller as unknown as { abort(reason?: unknown): void }).abort(reason)
+          } catch {
+            controller.abort()
+          }
+        }, wait)
+        return controller.signal
+      })
+    }
   }
 
   // Promise.any 需要 AggregateError（同为 85+）；没用到也一并备好，避免半套。

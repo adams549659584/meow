@@ -103,9 +103,10 @@ For the complete list (per-client boundaries, cache / danmaku, TV specifics), se
 
 <!-- Update this section on each release -->
 
-- **Cloud-drive library**: browse and play from 10 cloud drives with unified login, encrypted credentials and automatic token refresh.
-- **Built-in Bilibili + Hongguo**: zero config, with account login, danmaku, comments and triple-action.
-- **Live TV & TV experience**: webpage live channels with a virtual cursor, per-line headers, EPG / catch-up, TVBox / source-pack import.
+- **Playback & privacy**: incognito playback, episode-count sleep timer, multi-season auto-continue, and a PIN-protected local private space for favorites / history.
+- **Mobile & desktop**: immersive vertical short-drama feed on phones / tablets / desktop and portrait TV (landscape video stays centered at its original ratio); desktop boss key, always-on-top mini window and external player.
+- **Bilibili & TV**: official Bilibili AI summary, comments, message center and live-room danmaku; Sogou-style TV search keyboard with phone input; settings navigation fixes.
+- **Reliability & diagnostics**: poster retry, empty-cover backfill and low-end projector poster focus; playback diagnostics and poster failure stats; in-process execution on 32-bit devices; native retry page on boot failure.
 
 [Full changelog →](https://upchr.github.io/meow/reference/changelog.html)
 

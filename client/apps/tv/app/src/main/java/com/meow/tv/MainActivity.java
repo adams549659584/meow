@@ -192,6 +192,14 @@ public class MainActivity extends Activity {
     /** 页面加载失败（含连续失败）。用于决定返回键去哪、以及是否显示错误页 */
     private boolean failed;
     /**
+     * 当前显示的是原生错误页（不是 WebView）。
+     *
+     * <p>dispatchKeyEvent 默认会把方向键/OK 转给 tv-nav；原生错误页盖上来后
+     * web 引用还在，不提前放行的话遥控器按「重试」会被转进看不见的页面，
+     * 按钮永远点不到。
+     */
+    private boolean nativeErrorShowing;
+    /**
      * 样式探针是否已经因"探针自身跑不起来"重试过一次。
      *
      * <p>只重试一次：{@code err:} 通常是一次导航时序抖动（body 还没建好），
@@ -199,6 +207,10 @@ public class MainActivity extends Activity {
      * 每次 loadBuiltin 重新归零。
      */
     private boolean auditRetried;
+    /** Vue 挂载探针的重试次数；每次重新加载内置前端时归零。 */
+    private int mountAuditAttempts;
+    private static final int MOUNT_AUDIT_MAX_RETRIES = 4;
+    private static final long MOUNT_AUDIT_RETRY_MS = 1000L;
     private WebViewAssetLoader mAssetLoader;
     /** 主线程 Handler（看门狗与 UI 回投都用它） */
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -531,6 +543,7 @@ public class MainActivity extends Activity {
                 }
                 failed = false;
                 auditRetried = false;
+                mountAuditAttempts = 0;
                 injectPending = true;
                 ui.postDelayed(() -> MainActivity.this.recreate(), 300);
                 return true;
@@ -1274,8 +1287,10 @@ public class MainActivity extends Activity {
         addContentView(embed, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         failed = false;
+        nativeErrorShowing = false;
         // 重试/重新进入时探针的重试预算也要归零，否则"错误页 → 重试"永远不会再探一次
         auditRetried = false;
+        mountAuditAttempts = 0;
         // ★ 没有后端地址也要把页面加载起来。原来这里 startActivity(Setup)+finish，
         //   等于"没配好就永远到不了系统"。现在页面自己能开「连接设置」弹层，
         //   所以直接进主界面、由前端提示去填地址即可。
@@ -1511,7 +1526,9 @@ public class MainActivity extends Activity {
      */
     void reloadWithSavedBackend() {
         failed = false;
+        nativeErrorShowing = false;
         auditRetried = false;
+        mountAuditAttempts = 0;
         injectPending = true;
         if (web != null) {
             web.loadUrl("http://meow.local/index.html");
@@ -1639,7 +1656,10 @@ public class MainActivity extends Activity {
                 value -> {
                     if (value == null) return;
                     String v = value.replace("\"", "").trim();
-                    if (v.startsWith("ok")) return;
+                    if (v.startsWith("ok")) {
+                        auditBootMounted(view);
+                        return;
+                    }
                     // ★ 只有 nostyle: 才是"样式确实没生效"（@layer 被丢的典型表现）。
                     //   err: 是探针自己跑不起来——页面还在导航、body 不在、脚本被中断。
                     //   把它也判成失败会让"配置后重载"这种正常时序直接弹错误页
@@ -1666,6 +1686,45 @@ public class MainActivity extends Activity {
                             "页面样式没有生效（" + v + "）。通常是系统 WebView "
                                     + "版本太旧——本机需要 Chrome 66 及以上。"
                                     + "可在应用商店更新「Android System WebView」。");
+                });
+    }
+
+    /**
+     * 样式生效后再确认前端真的启动起来了（Vue 已挂载）。
+     *
+     * <p>为什么 CSS 探针不够：@layer 被丢时页面没布局，但反过来不成立——
+     * JS bundle 解析/执行失败（老 WebView 缺 API、启动异常）时，CSS 仍然
+     * 完全正常、.flex 探针照样通过；看门狗又早已在首帧提交/进度 10% 时撤掉，
+     * 用户只会看到深色空页或黑屏，且没有任何原生错误页。
+     *
+     * <p>正常 TV 启动时 main.ts 在 load 事件前就同步 mount（bootstrap 的 TV
+     * 分支没有 await），所以 onPageFinished 时标记通常已经在；这里仍留 4 次
+     * 每秒重试，避免慢设备首帧解析抖动被误判。
+     */
+    private void auditBootMounted(final WebView view) {
+        if (view == null || failed) return;
+        view.evaluateJavascript(
+                "(function(){try{"
+                        + "var app=document.getElementById('app');"
+                        + "var ok=(window.__meowBootMounted===true)||!!(app&&app.__vue_app__);"
+                        + "if(ok)return 'ok';"
+                        + "var err=window.__meowBootError||'';"
+                        + "return 'nomount:'+String(err).slice(0,200);"
+                        + "}catch(e){return 'nomount:'+String(e&&e.message||e).slice(0,200)}})()",
+                value -> {
+                    if (value == null || failed) return;
+                    String v = value.replace("\"", "").replace("\\n", " ").trim();
+                    if (v.startsWith("ok")) return;
+                    if (mountAuditAttempts < MOUNT_AUDIT_MAX_RETRIES) {
+                        mountAuditAttempts++;
+                        ui.postDelayed(() -> {
+                            if (!failed && web != null) auditBootMounted(web);
+                        }, MOUNT_AUDIT_RETRY_MS);
+                        return;
+                    }
+                    failed = true;
+                    String detail = v.startsWith("nomount:") ? v.substring("nomount:".length()) : v;
+                    showBootError(detail);
                 });
     }
 
@@ -1784,11 +1843,68 @@ public class MainActivity extends Activity {
         root.addView(retry, lp);
 
         setContentView(root);
+        nativeErrorShowing = true;
         root.setFocusableInTouchMode(true);
         root.requestFocus();
         fix.setFocusable(true);
         fix.setFocusableInTouchMode(true);
         fix.requestFocus();
+    }
+
+    /**
+     * 前端资源已加载（CSS 正常），但启动脚本没有把 Vue 挂载起来时的原生兜底页。
+     *
+     * <p>与 {@link #showLoadError} 区分：后者是地址/网络打不开；这里网络和资源
+     * 都正常，问题在 JS 执行阶段。没有这个页面时，用户看到的只有深色空页或
+     * 黑屏，连重试入口都没有。
+     */
+    private void showBootError(String detail) {
+        InputTheme t = InputTheme.load(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(t.base());
+        int pad = (int) (56 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad / 2, pad, pad / 2);
+        root.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("页面启动失败");
+        title.setTextColor(t.ink());
+        title.setTextSize(24);
+        root.addView(title);
+
+        TextView msg = new TextView(this);
+        StringBuilder sb = new StringBuilder();
+        sb.append("前端资源已加载，但应用启动脚本没有执行完成。\n");
+        if (detail != null && !detail.isEmpty()) {
+            sb.append("启动错误：").append(detail).append('\n');
+        }
+        sb.append('\n').append("常见原因：系统 WebView 版本过旧、启动脚本异常，或本机缓存异常。\n")
+                .append("可先点「重试」；仍失败请在应用商店更新「Android System WebView」。");
+        msg.setText(sb.toString());
+        msg.setTextColor(t.ink3());
+        msg.setTextSize(15);
+        msg.setPadding(0, pad / 3, 0, pad / 3);
+        root.addView(msg);
+
+        Button retry = new Button(this);
+        retry.setText("重试");
+        retry.setAllCaps(false);
+        retry.setTextColor(t.onAccent());
+        retry.setBackgroundTintList(android.content.res.ColorStateList.valueOf(t.accent()));
+        retry.setOnClickListener(v -> loadBuiltin());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = pad / 6;
+        root.addView(retry, lp);
+
+        setContentView(root);
+        nativeErrorShowing = true;
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
+        retry.setFocusable(true);
+        retry.setFocusableInTouchMode(true);
+        retry.requestFocus();
     }
 
     @Override
@@ -1801,6 +1917,8 @@ public class MainActivity extends Activity {
          * 判据放在最前面，连 ACTION_UP 也一起放行。
          */
         if (NativeInput.active()) return super.dispatchKeyEvent(event);
+        // 原生错误页/启动失败页盖在 WebView 上：所有按键都交给原生按钮，不能再转给 tv-nav。
+        if (nativeErrorShowing) return super.dispatchKeyEvent(event);
         int code = event.getKeyCode();
         /*
          * ESC ≡ 返回（横屏 / MuMu 模拟器 / 外接键盘）。

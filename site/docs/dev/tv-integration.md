@@ -43,6 +43,8 @@ TV 有两条并存路线：**兼容上游**（Fongmi / TVBox 系客户端直接�
 - 换后端：`adb shell am start -n com.meow.tv/.MainActivity --es url http://192.168.1.2:30010`；
   深链 `am start -a VIEW -d 'http://meow.local/index.html#/play/…'` 也能直达播放页
   （intent 的 `#/play/...` 会拼进 loadUrl，`MainActivity` 里 grep `深链`）
+- 兼容与启动兜底：`index.html` 注册 `window.__meowBootError` 捕获早期脚本错误，`main.ts` 挂载成功后置 `window.__meowBootMounted`；`MainActivity.auditBootMounted()` 每秒重试 4 次检查挂载（`__meowBootMounted` 或 `#app.__vue_app__`），失败显示原生「页面启动失败」页并带重试按钮；`nativeErrorShowing` 期间按键交给原生按钮，不转发给隐藏 WebView。
+- 1.7.0 交互栈：搜索页默认系统输入法，显式点「内置键盘」才弹搜狗样式底部 26/9 键 / 注音键盘；「手机」弹层起局域网输入页（`9353`，`/input` POST 同步搜索框）；设置页顶栏按下键先到搜索框，折叠区不参与焦点；低内核投影仪海报区与菜单键重试在 `tv-nav.js` / `legacy-css.css` 做降级。
 - 更新：`AppUpdater` 原生下载/校验/交系统安装器（不走 JS 桥传整包——11MB apk
   base64 后约 15MB 字符串，`AppUpdater.java:32`）
 
