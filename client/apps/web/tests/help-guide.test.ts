@@ -1,7 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { GUIDE_TOPICS, findGuideTopic, guideTopicById } from '../src/help/guideTopics'
+import {
+  GUIDE_GROUPS,
+  GUIDE_SHELL_INSTALL_TOPIC,
+  GUIDE_TOPICS,
+  allGuideTopics,
+  findGuideTopic,
+  guideGroupLabel,
+  guideTopicById,
+  guideTopicsForGroup,
+} from '../src/help/guideTopics'
 import { parseCommand } from '../src/ai/commands'
 
 /**
@@ -29,10 +38,56 @@ describe('指南主题表', () => {
     expect(guideTopicById('playback')?.title).toContain('播放')
   })
 
-  it('关键词能命中：SMB → 片库，转码 → 播放，备份 → 更新/备份', () => {
+  it('关键词能命中：SMB → 片库，转码 → 播放，备份 → 更新/备份，MCP → 脚本与 AI 操作', () => {
     expect(findGuideTopic('smb 根路径怎么填')?.id).toBe('library')
     expect(findGuideTopic('转码')?.id).toBe('playback')
     expect(findGuideTopic('备份')?.id).toBe('update-backup')
+    expect(findGuideTopic('更新')?.id).toBe('update-backup')
+    expect(findGuideTopic('失败')?.id).toBe('faq')
+    expect(findGuideTopic('mcp')?.id).toBe('automation')
+  })
+
+  it('每个主题都属于一个分类，四个分类覆盖全部主题且都有标签', () => {
+    const ids = GUIDE_GROUPS.map((g) => g.id)
+    expect(ids).toEqual(['start', 'plugin', 'play', 'maint'])
+    expect(GUIDE_GROUPS.map((g) => g.label)).toEqual(['开始使用', '插件', '日常使用', '更新与维护'])
+    for (const t of GUIDE_TOPICS) expect(ids).toContain(t.group)
+    for (const g of GUIDE_GROUPS) expect(guideGroupLabel(g.id)).toBe(g.label)
+    for (const g of GUIDE_GROUPS) {
+      expect(GUIDE_TOPICS.some((t) => t.group === g.id), `${g.label} 分类为空`).toBe(true)
+    }
+  })
+
+  it('新增 AI 助手 / 缓存与存储 / 脚本与 AI 操作，FAQ 归入更新与维护', () => {
+    expect(guideTopicById('ai')).toMatchObject({ group: 'play', path: '/guide/ai' })
+    expect(guideTopicById('storage')).toMatchObject({ group: 'maint', path: '/guide/storage' })
+    expect(guideTopicById('automation')).toMatchObject({ group: 'maint', path: '/guide/automation' })
+    expect(guideTopicById('faq')?.group).toBe('maint')
+  })
+
+  it('全部主题按胶囊顺序排列，组内顺序对齐站点文档', () => {
+    const all = allGuideTopics()
+    expect(all).toHaveLength(GUIDE_TOPICS.length)
+    expect(all.map((t) => t.id)).toEqual([
+      'quick-start', 'web-docker', 'fnos', 'pc', 'ios', 'tv', 'source-pack',
+      'plugins',
+      'playback', 'live', 'library', 'ai',
+      'faq', 'network', 'storage', 'upgrade', 'update-backup', 'automation',
+    ])
+  })
+
+  it('开始使用按当前端给对应端安装指南 + 导源包；插件只给本机插件', () => {
+    const shells = Object.keys(GUIDE_SHELL_INSTALL_TOPIC) as Array<keyof typeof GUIDE_SHELL_INSTALL_TOPIC>
+    for (const shell of shells) {
+      const start = guideTopicsForGroup('start', shell).map((t) => t.id)
+      expect(start).toEqual([GUIDE_SHELL_INSTALL_TOPIC[shell], 'source-pack'])
+      expect(start).not.toContain('quick-start')
+      expect(guideTopicsForGroup('plugin', shell).map((t) => t.id)).toEqual(['plugins'])
+      expect(guideTopicsForGroup('play', shell).map((t) => t.id)).toEqual(['playback', 'live', 'library', 'ai'])
+      expect(guideTopicsForGroup('maint', shell).map((t) => t.id)).toEqual([
+        'faq', 'network', 'storage', 'upgrade', 'update-backup', 'automation',
+      ])
+    }
   })
 })
 
@@ -60,6 +115,18 @@ describe('设置页：搜索行左侧「? 指南」', () => {
     expect(dialog).toContain('overflow-y-auto')
     // 列表项本身是 button（tv-nav 的 FOCUSABLE 才收）
     expect(dialog).toMatch(/<button[\s\S]{0,240}data-guide-topic/)
+  })
+
+  it('顶部有分类胶囊且无推荐胶囊，默认看开始使用，深链不可见时回退全部', () => {
+    expect(dialog).toContain('role="tablist"')
+    expect(dialog).not.toContain("label: '推荐'")
+    expect(dialog).not.toContain("id: 'recommended'")
+    expect(dialog).toContain('GUIDE_GROUPS')
+    expect(dialog).toContain('guideTopicsForGroup')
+    expect(dialog).toContain('allGuideTopics')
+    expect(dialog).toContain('visibleTopics')
+    expect(dialog).toContain("activeTab.value = !want ? 'start' : inGroup ? want.group : 'all'")
+    expect(dialog).toContain("id: 'all'")
   })
 })
 
