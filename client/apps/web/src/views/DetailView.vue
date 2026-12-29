@@ -52,6 +52,7 @@ import { useAppStore } from '@/stores/app'
 import { getPrefs } from '@/stores/prefs'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import BiliAiSummaryPanel from '@/components/bili/BiliAiSummaryPanel.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
 import { haptic } from '@/utils/haptic'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
@@ -346,6 +347,33 @@ const biliCommentId = computed(() => {
   const vid = String(item.value?.vod_id || '')
   return /^(?:BV[0-9A-Za-z]+|av\d+|ss\d+)$/i.test(vid) ? vid : ''
 })
+// B 站官方 AI 总结（详情页专属入口；只有视频/番剧详情可用）
+const biliAiOpen = ref(false)
+let biliAiPrevBack: (() => boolean) | null = null
+let biliAiBackHandler: (() => boolean) | null = null
+function openBiliAiSummary(): void {
+  if (!isBiliSite.value || !biliCommentId.value) return
+  biliAiOpen.value = true
+  const w = window as unknown as { __meowTvConsumeBack?: (() => boolean) | null }
+  biliAiPrevBack = w.__meowTvConsumeBack || null
+  biliAiBackHandler = () => {
+    closeBiliAiSummary()
+    return true
+  }
+  w.__meowTvConsumeBack = biliAiBackHandler
+  focusTvSelector('[data-bili-ai-modal] [data-tv-first]', 80)
+}
+function closeBiliAiSummary(): void {
+  if (!biliAiOpen.value) return
+  biliAiOpen.value = false
+  const w = window as unknown as { __meowTvConsumeBack?: (() => boolean) | null }
+  if (biliAiBackHandler && w.__meowTvConsumeBack === biliAiBackHandler) {
+    w.__meowTvConsumeBack = biliAiPrevBack
+  }
+  biliAiPrevBack = null
+  biliAiBackHandler = null
+  focusTvSelector('[data-bili-ai-btn]', 120)
+}
 const biliMid = computed(() => String((item.value as (VodItem & { bili_mid?: string }) | null)?.bili_mid || ''))
 const biliLiked = ref(false)
 const biliCoined = ref(false)
@@ -907,6 +935,12 @@ function cancelBiliReply(): void {
 
 function onBiliReplyEscape(e: KeyboardEvent): void {
   if (e.key !== 'Escape') return
+  if (biliAiOpen.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeBiliAiSummary()
+    return
+  }
   if (biliReportOpen.value) {
     e.preventDefault()
     e.stopPropagation()
@@ -943,7 +977,13 @@ function onBiliReplyEscape(e: KeyboardEvent): void {
   cancelBiliReply()
 }
 onMounted(() => document.addEventListener('keydown', onBiliReplyEscape, true))
-onBeforeUnmount(() => document.removeEventListener('keydown', onBiliReplyEscape, true))
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onBiliReplyEscape, true)
+  const w = window as unknown as { __meowTvConsumeBack?: (() => boolean) | null }
+  if (biliAiBackHandler && w.__meowTvConsumeBack === biliAiBackHandler) {
+    w.__meowTvConsumeBack = biliAiPrevBack
+  }
+})
 
 function isBiliReplyTarget(root: string, parent: string): boolean {
   return !!replyTarget.value && replyTarget.value.root === root && replyTarget.value.parent === parent
@@ -2671,6 +2711,23 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
+          <!-- B 站官方 AI 总结入口（站点专属，只在 B 站视频/番剧详情显示） -->
+          <div v-if="isBiliSite && biliCommentId" class="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-bili-ai-btn
+              class="flex items-center gap-1.5 rounded-full border border-[#fb7299]/35 bg-[#fb7299]/10 px-3 py-1.5 text-xs font-medium text-[#fb7299] transition hover:bg-[#fb7299]/20"
+              @click="openBiliAiSummary"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.4l-1.9-5.6L4.5 10.9 10.1 9 12 3.5Z" />
+                <path d="M19 16.5v4M17 18.5h4" />
+              </svg>
+              AI 总结
+              <span class="rounded-full bg-[#fb7299]/20 px-1.5 py-0.5 text-[10px] font-normal">B站官方</span>
+            </button>
+          </div>
+
           <div v-if="biliMid || biliUgcId" class="mt-2 flex flex-wrap items-center gap-2">
             <button
               v-if="biliMid"
@@ -3522,4 +3579,27 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
+
+  <!-- B 站官方 AI 总结弹层（站点专属，不接通用 AI 面板） -->
+  <Teleport to="body">
+    <div
+      v-if="biliAiOpen && biliCommentId"
+      data-tv-scope
+      data-tv-keep-open
+      class="fixed inset-0 z-[225] grid place-items-center bg-black/70 p-3 sm:p-6"
+      @click.self="closeBiliAiSummary"
+    >
+      <div
+        data-bili-ai-modal
+        class="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/10 bg-[#15161a] text-ink shadow-2xl"
+      >
+        <BiliAiSummaryPanel
+          :site="site"
+          :id="biliCommentId"
+          :title="item?.vod_name"
+          @close="closeBiliAiSummary"
+        />
+      </div>
+    </div>
+  </Teleport>
 </template>

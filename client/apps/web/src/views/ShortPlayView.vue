@@ -42,7 +42,7 @@ function showToast(text: string) {
 }
 
 function pickClass(cs: HomeClass[]): HomeClass | undefined {
-  const real = cs.filter((c) => c.type_id !== '__bili_account__' && c.type_id !== '')
+  const real = cs.filter((c) => c.type_id !== '__bili_account__' && c.type_id !== '__bili_messages__' && c.type_id !== '')
   return (
     real.find((c) => /短剧|推荐|热播|热门|榜单|最新/.test(c.type_name)) ||
     real[0] ||
@@ -87,7 +87,7 @@ async function boot() {
   }
   try {
     const h = await fetchHome(site)
-    classes.value = (h.class || []).filter((c) => c.type_id !== '__bili_account__')
+    classes.value = (h.class || []).filter((c) => c.type_id !== '__bili_account__' && c.type_id !== '__bili_messages__')
     const first = pickClass(classes.value)
     if (!first) {
       error.value = '当前源没有可展示的分类'

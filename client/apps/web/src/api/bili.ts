@@ -402,3 +402,202 @@ export function addBiliLater(
 export function clearBiliLater(site: string): Promise<{ ok: boolean }> {
   return biliAction(site, 'later_clear', {})
 }
+
+// ---------------------------------------------------------------- B 站官方 AI 总结
+
+export interface BiliAiSummaryPoint {
+  timestamp: number
+  content: string
+}
+
+export interface BiliAiSummaryOutline {
+  title: string
+  timestamp: number
+  points: BiliAiSummaryPoint[]
+}
+
+export interface BiliAiSummaryResult {
+  ok: boolean
+  hasSummary: boolean
+  code: number
+  msg?: string
+  summary: string
+  outline: BiliAiSummaryOutline[]
+  resultType?: number
+  subtitleCount?: number
+  stid?: string
+  likeNum?: number
+  dislikeNum?: number
+  target?: {
+    bvid?: string
+    aid?: string
+    cid?: string
+    ep?: string
+    upMid?: string
+  }
+}
+
+export interface BiliAiSummaryPayload {
+  id?: string
+  bvid?: string
+  aid?: string
+  cid?: string | number
+  ep?: string
+  up_mid?: string
+}
+
+export function fetchBiliAiSummary(
+  site: string,
+  payload: BiliAiSummaryPayload,
+): Promise<BiliAiSummaryResult> {
+  return biliAction<BiliAiSummaryResult>(site, 'ai_summary', { ...payload })
+}
+
+// ---------------------------------------------------------------- 消息中心
+
+export interface BiliMessageUser {
+  mid: string
+  uname: string
+  avatar: string
+}
+
+export interface BiliMessageItem {
+  id: string
+  kind: string
+  user: BiliMessageUser
+  users?: BiliMessageUser[]
+  counts?: number
+  title: string
+  content: string
+  context?: string
+  targetContent?: string
+  business?: string
+  businessId?: number
+  subjectId?: string
+  rootId?: string
+  sourceId?: string
+  targetId?: string
+  uri?: string
+  nativeUri?: string
+  image?: string
+  time: number
+}
+
+export interface BiliMessageCursor {
+  id: string
+  time: number
+  end: boolean
+}
+
+export interface BiliMessageUnread {
+  ok: boolean
+  loggedIn?: boolean
+  msg?: string
+  reply: number
+  at: number
+  like: number
+  sysMsg?: number
+  chat: number
+}
+
+export interface BiliMessageListResult {
+  ok: boolean
+  loggedIn?: boolean
+  msg?: string
+  kind: string
+  items: BiliMessageItem[]
+  cursor: BiliMessageCursor
+  hasMore: boolean
+}
+
+export interface BiliChatSessionItem {
+  talkerId: string
+  sessionType: number
+  name: string
+  avatar: string
+  content: string
+  msgType: number
+  time: number
+  unread: number
+  followed?: boolean
+}
+
+export interface BiliChatMessage {
+  id: string
+  senderUid: string
+  mine: boolean
+  content: string
+  time: number
+  msgType: number
+}
+
+export interface BiliChatDetailResult {
+  ok: boolean
+  loggedIn?: boolean
+  msg?: string
+  talkerId: string
+  sessionType: number
+  items: BiliChatMessage[]
+}
+
+export function fetchBiliMessageUnread(site: string): Promise<BiliMessageUnread> {
+  return biliAction<BiliMessageUnread>(site, 'messages', { op: 'unread' })
+}
+
+export function fetchBiliMessageList(
+  site: string,
+  kind: 'reply' | 'at' | 'like' | 'chat',
+  cursor?: { id?: string; time?: number },
+): Promise<BiliMessageListResult> {
+  const body: Record<string, unknown> = { op: 'list', kind }
+  if (cursor?.id) body.cursor_id = cursor.id
+  if (cursor?.time) body.cursor_time = cursor.time
+  return biliAction<BiliMessageListResult>(site, 'messages', body)
+}
+
+export function fetchBiliChatMessages(
+  site: string,
+  talkerId: string,
+  sessionType = 1,
+): Promise<BiliChatDetailResult> {
+  return biliAction<BiliChatDetailResult>(site, 'messages', {
+    op: 'chat_detail',
+    talker_id: talkerId,
+    session_type: sessionType,
+  })
+}
+
+// ---------------------------------------------------------------- B 站直播弹幕
+
+export interface BiliLiveDanmakuMessage {
+  seq: number
+  at: number
+  type: 'danmaku' | 'super_chat' | 'gift' | string
+  uid?: string
+  uname?: string
+  text: string
+  color?: number
+  price?: number
+}
+
+export interface BiliLiveDanmakuPollResult {
+  ok: boolean
+  status: 'idle' | 'connecting' | 'connected' | 'error' | 'closed' | string
+  connected: boolean
+  roomid: string
+  messages: BiliLiveDanmakuMessage[]
+  cursor: number
+  error?: string
+}
+
+export function pollBiliLiveDanmaku(
+  site: string,
+  roomid: string,
+  since = 0,
+): Promise<BiliLiveDanmakuPollResult> {
+  return biliAction<BiliLiveDanmakuPollResult>(site, 'live_danmaku_poll', { roomid, since })
+}
+
+export function closeBiliLiveDanmaku(site: string, roomid: string): Promise<{ ok: boolean }> {
+  return biliAction<{ ok: boolean }>(site, 'live_danmaku_close', { roomid })
+}

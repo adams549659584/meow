@@ -909,6 +909,243 @@ test('历史/稍后再看条目携带删除标识', () => {
   assert.equal(later.list[0].bili_aid, '66')
 })
 
+// ---------------------------------------------------------------- 2026-12-29 新增：protobuf / 直播弹幕 / 消息中心 / AI 总结
+
+function pbVarint(n) {
+  let v = BigInt(n)
+  const out = []
+  do {
+    let b = Number(v & 0x7fn)
+    v >>= 7n
+    if (v > 0n) b |= 0x80
+    out.push(b)
+  } while (v > 0n)
+  return Buffer.from(out)
+}
+function pbFieldVarint(field, n) {
+  return Buffer.concat([pbVarint(field * 8), pbVarint(n)])
+}
+function pbFieldString(field, s) {
+  const b = Buffer.from(String(s), 'utf8')
+  return Buffer.concat([pbVarint(field * 8 + 2), pbVarint(b.length), b])
+}
+function buildDanmakuElem(e) {
+  return Buffer.concat([
+    pbFieldVarint(1, e.id || 1),
+    pbFieldVarint(2, e.progress || 1234),
+    pbFieldVarint(3, e.mode || 1),
+    pbFieldVarint(4, e.fontsize || 25),
+    pbFieldVarint(5, e.color || 16777215),
+    pbFieldString(6, e.midHash || 'abc'),
+    pbFieldString(7, e.content || '测试弹幕'),
+    pbFieldVarint(8, e.ctime || 1700000000),
+    pbFieldVarint(9, e.weight ?? 8),
+    pbFieldString(10, e.action || ''),
+    pbFieldVarint(11, e.pool || 0),
+    pbFieldString(12, e.idStr || '1001'),
+  ])
+}
+function buildDanmakuSeg(elems) {
+  return Buffer.concat(elems.map((e) => pbFieldStringRaw(1, buildDanmakuElem(e))))
+}
+function pbFieldStringRaw(field, buf) {
+  return Buffer.concat([pbVarint(field * 8 + 2), pbVarint(buf.length), buf])
+}
+
+test('protobuf 弹幕解码：seg.so → XML（权重 / idStr / 模式保留）', () => {
+  const proto = require('../bili-danmaku-proto.js')
+  const seg = buildDanmakuSeg([
+    { id: 1001, progress: 95453, mode: 1, fontsize: 25, color: 16777215, midHash: 'hash', content: '80年代迪厅必放金曲', ctime: 1593092327, weight: 9, idStr: '1001' },
+    { id: 1002, progress: 20000, mode: 5, fontsize: 18, color: 255, midHash: 'm2', content: '顶部<弹幕>&', ctime: 1600000000, weight: 3, idStr: '1002' },
+  ])
+  const elems = proto.decodeSegReply(seg)
+  assert.equal(elems.length, 2)
+  assert.equal(elems[0].content, '80年代迪厅必放金曲')
+  assert.equal(elems[0].progress, 95453)
+  assert.equal(elems[0].weight, 9)
+  assert.equal(elems[1].mode, 5)
+  const xml = proto.toDanmakuXml(elems)
+  assert.match(xml, /p="95\.453,1,25,16777215,1593092327,0,hash,1001,9,,1001"/)
+  assert.match(xml, /p="20\.000,5,18,255,1600000000,0,m2,1002,3,,1002"/)
+  assert.ok(xml.includes('顶部&lt;弹幕&gt;&amp;'))
+})
+
+test('danmakuResult 优先 protobuf，失败回退 XML', () => {
+  const seg = buildDanmakuSeg([{ idStr: '77', content: 'pb弹幕', progress: 5000, weight: 6 }])
+  const client = apiMod.createClient({
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: (url) => {
+      if (url.includes('/x/v2/dm/web/seg.so')) return { status: 200, buffer: seg, text: '' }
+      return { status: 200, text: '<?xml version="1.0"?><i><d p="1.0,1,25,16777215,0,0,h,1,5,,1">fallback</d></i>' }
+    },
+  })
+  const r = client.danmakuResult(new URLSearchParams('cid=123&aid=99&duration=100'))
+  assert.equal(r.format, 'protobuf')
+  assert.equal(r.count, 1)
+  assert.ok(r.xml.includes('pb弹幕'))
+  assert.ok(r.xml.includes('77,6,,77'))
+
+  const fallback = apiMod.createClient({
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: (url) => {
+      if (url.includes('/x/v2/dm/web/seg.so')) throw new Error('seg down')
+      return { status: 200, text: '<?xml version="1.0"?><i><d p="1.0,1,25,16777215,0,0,h,1,5,,1">fallback</d></i>' }
+    },
+  })
+  const r2 = fallback.danmakuResult(new URLSearchParams('cid=456'))
+  assert.equal(r2.format, 'xml')
+  assert.ok(r2.xml.includes('fallback'))
+})
+
+test('直播弹幕协议：包编码 / zlib 解包 / WS 帧解析 / DANMU_MSG 提取', () => {
+  const live = require('../bili-live-danmaku.js')
+  const json = JSON.stringify({ cmd: 'DANMU_MSG', info: [[0, 1, 25, 16777215, 1700000000000], '直播测试', [100, '观众甲']] })
+  const inner = live.encodeLivePacket(5, json, 0)
+  const nested = Buffer.concat([inner, live.encodeLivePacket(5, JSON.stringify({ cmd: 'OTHER' }), 0)])
+  const compressed = live.encodeLivePacket(5, require('node:zlib').deflateSync(nested), 2)
+  const got = []
+  live.decodeLivePacketBuffer(compressed, { onJson: (o) => got.push(o) })
+  assert.equal(got.length, 2)
+  assert.equal(got[0].cmd, 'DANMU_MSG')
+  const line = live.extractLiveChatLine(got[0])
+  assert.equal(line.text, '直播测试')
+  assert.equal(line.uname, '观众甲')
+  assert.equal(line.uid, '100')
+
+  // 服务端帧解析：未掩码的单帧 binary
+  const payload = compressed
+  const frame = Buffer.concat([Buffer.from([0x82, payload.length < 126 ? payload.length : 126]), payload.length < 126 ? Buffer.alloc(0) : Buffer.from([payload.length >> 8, payload.length & 0xff]), payload])
+  const parser = live.createWsFrameParser()
+  const r = parser.push(frame)
+  assert.equal(r.frames.length, 1)
+  assert.equal(r.frames[0].opcode, 2)
+  assert.equal(r.frames[0].payload.length, payload.length)
+
+  // 客户端帧必须带掩码
+  const masked = live.encodeWsFrame(Buffer.from('hi'), 2)
+  assert.equal(masked[0] & 0x0f, 2)
+  assert.equal((masked[1] & 0x80) !== 0, true)
+})
+
+test('官方 AI 总结：登录校验 / WBI 请求 / 摘要提纲归一', () => {
+  const calls = []
+  const client = apiMod.createClient({
+    readCookie: () => '',
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: () => ({ status: 200, json: { code: 0, data: {} } }),
+  })
+  assert.throws(() => client.aiSummary({ bvid: 'BV1aa', cid: '123' }), /登录/)
+
+  const apiClient = apiMod.createClient({
+    readCookie: () => 'SESSDATA=ok; bili_jct=jj; DedeUserID=42; buvid3=b3',
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: (url) => {
+      calls.push(url)
+      if (url.includes('/x/web-interface/nav')) {
+        return { status: 200, json: { code: 0, data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png' } } } }
+      }
+      if (url.includes('/x/web-interface/view/conclusion/get')) {
+        return { status: 200, json: { code: 0, message: '0', data: { code: 0, stid: 'S1', model_result: { result_type: 2, summary: '这是总结', outline: [{ title: '第一段', timestamp: 1, part_outline: [{ timestamp: 10, content: '要点一' }] }], subtitle: [{ part_subtitle: [{ content: 'a', start_timestamp: 0, end_timestamp: 1 }] }] } } } }
+      }
+      return { status: 200, json: { code: 0, data: {} } }
+    },
+  })
+  const r = apiClient.aiSummary({ id: 'bili:ugc:BV1aa:123:99', bvid: 'BV1aa', cid: '123', aid: '99', up_mid: '42' })
+  assert.equal(r.hasSummary, true)
+  assert.equal(r.summary, '这是总结')
+  assert.equal(r.outline[0].title, '第一段')
+  assert.equal(r.outline[0].points[0].timestamp, 10)
+  assert.equal(r.subtitleCount, 1)
+  const req = calls.find((u) => u.includes('/view/conclusion/get'))
+  assert.ok(req && /w_rid=/.test(req) && /cid=123/.test(req) && /up_mid=42/.test(req))
+})
+
+test('消息中心：未读数 / 回复列表 / 点赞聚合 / 私信会话', () => {
+  const client = apiMod.createClient({
+    readCookie: () => 'SESSDATA=ok; bili_jct=jj; DedeUserID=42; buvid3=b3',
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: (url) => {
+      if (url.includes('/x/msgfeed/unread')) return { status: 200, json: { code: 0, data: { reply: 2, at: 3, recv_like: 5, sys_msg: 1 } } }
+      if (url.includes('/session_svr/v1/session_svr/single_unread')) return { status: 200, json: { code: 0, data: { follow_unread: 4, unfollow_unread: 1 } } }
+      if (url.includes('/x/msgfeed/reply')) {
+        return { status: 200, json: { code: 0, data: { cursor: { is_end: false, id: 1001, time: 1700000000 }, items: [{ id: 1001, user: { mid: 7, nickname: '小明', avatar: '//i0.hdslb.com/a.jpg' }, item: { business: '视频', type: 'reply', source_content: '你好', target_reply_content: '原评论', title: '标题', uri: 'https://bilibili.com/video/BV1aa' }, reply_time: 1700000000 }] } } }
+      }
+      if (url.includes('/x/msgfeed/like')) {
+        return { status: 200, json: { code: 0, data: { latest: { items: [] }, total: { cursor: { is_end: true, id: 0, time: 0 }, items: [{ id: 2001, users: [{ mid: 8, nickname: '小红', avatar: '//i0.hdslb.com/b.jpg' }, { mid: 9, nickname: '小刚' }], counts: 2, item: { business: '视频', title: '赞了视频', uri: 'https://bilibili.com/video/BV1bb' }, like_time: 1700000001 }] } } } }
+      }
+      if (url.includes('/session_svr/v1/session_svr/get_sessions')) {
+        return { status: 200, json: { code: 0, data: { has_more: 0, session_list: [{ talker_id: 555, session_type: 1, account_info: { name: 'UP主小助手', pic_url: '//i0.hdslb.com/c.jpg' }, last_msg: { msg_type: 1, content: '{"content":"你好"}', timestamp: 1700000002 }, unread_count: 2, is_follow: 1 }] } } }
+      }
+      if (url.includes('/svr_sync/v1/svr_sync/fetch_session_msgs')) {
+        return { status: 200, json: { code: 0, data: { messages: [{ msg_key: 1, sender_uid: 555, receiver_id: 42, msg_type: 1, content: '{"content":"在吗"}', timestamp: 1700000002 }, { msg_key: 2, sender_uid: 42, receiver_id: 555, msg_type: 1, content: '{"content":"在"}', timestamp: 1700000003 }] } } }
+      }
+      return { status: 200, json: { code: 0, data: {} } }
+    },
+  })
+  const unread = client.messages({ op: 'unread' })
+  assert.equal(unread.reply, 2)
+  assert.equal(unread.at, 3)
+  assert.equal(unread.like, 5)
+  assert.equal(unread.chat, 5)
+
+  const reply = client.messages({ op: 'list', kind: 'reply' })
+  assert.equal(reply.items.length, 1)
+  assert.equal(reply.items[0].user.uname, '小明')
+  assert.equal(reply.items[0].content, '你好')
+  assert.equal(reply.cursor.end, false)
+  assert.equal(reply.hasMore, true)
+
+  const like = client.messages({ op: 'list', kind: 'like' })
+  assert.equal(like.items[0].counts, 2)
+  assert.equal(like.items[0].content, '赞了视频')
+
+  const chat = client.messages({ op: 'list', kind: 'chat' })
+  assert.equal(chat.items.length, 1)
+  assert.equal(chat.items[0].name, 'UP主小助手')
+  assert.equal(chat.items[0].content, '你好')
+  assert.equal(chat.items[0].unread, 2)
+
+  const detail = client.messages({ op: 'chat_detail', talker_id: '555' })
+  assert.equal(detail.items.length, 2)
+  assert.equal(detail.items[0].mine, false)
+  assert.equal(detail.items[1].mine, true)
+
+  const guest = apiMod.createClient({ readCookie: () => '', request: () => ({ status: 200, json: { code: 0 } }) })
+  assert.equal(guest.messages({ op: 'unread' }).loggedIn, false)
+})
+
+test('直播弹幕认证信息：WBI 签名 + host_list 归一', () => {
+  const calls = []
+  const client = apiMod.createClient({
+    readCookie: () => 'SESSDATA=ok; bili_jct=jj; DedeUserID=42; buvid3=b3',
+    readConfig: () => ({ quality: 'auto', commentsSort: 1 }),
+    request: (url, opts) => {
+      calls.push(url)
+      if (url.includes('/x/web-interface/nav')) {
+        return { status: 200, json: { code: 0, data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png' } } } }
+      }
+      if (url.includes('/room/v1/Room/get_info')) return { status: 200, json: { code: 0, data: { room_id: 888, uid: 9 } } }
+      if (url.includes('/xlive/web-room/v1/index/getDanmuInfo')) {
+        return { status: 200, json: { code: 0, data: { token: 'tok', host_list: [{ host: 'a.chat.bilibili.com', wss_port: 443, ws_port: 2244 }, { host: 'b.chat.bilibili.com', wss_port: 443, ws_port: 2244 }] } } }
+      }
+      return { status: 200, json: { code: -404 } }
+    },
+  })
+  const info = client.liveDanmuInfo('123')
+  assert.equal(info.roomid, '888')
+  assert.equal(info.token, 'tok')
+  assert.equal(info.hosts.length, 2)
+  assert.equal(info.hosts[0].port, 443)
+  const danmuUrl = calls.find((u) => u.includes('getDanmuInfo'))
+  assert.ok(danmuUrl && /id=888/.test(danmuUrl) && /w_rid=/.test(danmuUrl))
+})
+
+test('首页 B 站菜单含消息伪胶囊', () => {
+  const ids = apiMod.HOME_CLASSES.map((x) => x.type_id)
+  assert.ok(ids.includes(apiMod.ACCOUNT_TID))
+  assert.ok(ids.includes(apiMod.MESSAGE_TID))
+})
+
 // engine 动作路由存在（uid 为空时直接返回，不发网络请求）
 const e = await engine.handle('bili', 'space_info', { mid: '' })
 assert.equal(e.ok, false)

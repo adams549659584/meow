@@ -12,7 +12,9 @@
 'use strict'
 
 const api = require('./bili-api')
+const liveDanmakuMod = require('./bili-live-danmaku')
 
+const liveDanmaku = liveDanmakuMod.createLiveDanmakuManager()
 const EMPTY_DANMAKU_XML = '<?xml version="1.0" encoding="UTF-8"?><i></i>'
 
 function sendJson(res, code, obj) {
@@ -85,6 +87,25 @@ async function handle(id, action, body) {
       const raw = firstId(b)
       if (!raw) return { list: [] }
       return api.related(raw)
+    }
+    case 'ai_summary': {
+      return api.aiSummary({
+        id: firstId(b),
+        bvid: b.bvid,
+        aid: b.aid,
+        cid: b.cid,
+        ep: b.ep,
+        up_mid: b.up_mid || b.upMid,
+      })
+    }
+    case 'messages':
+      return api.messages(b)
+    case 'live_danmaku_poll': {
+      const room = b.roomid || b.room || b.id || ''
+      return liveDanmaku.poll(room, b.since || 0, () => api.liveDanmuInfo(room))
+    }
+    case 'live_danmaku_close': {
+      return liveDanmaku.close(b.roomid || b.room || b.id || '')
     }
     case 'play': {
       const raw = firstId(b)
@@ -273,16 +294,19 @@ function serveHttp(req, res, url) {
     return true
   }
   try {
-    const xml = api.danmaku(url.searchParams)
-    const out = xml && xml.indexOf('<i') >= 0 ? xml : EMPTY_DANMAKU_XML
-    const n = countTags(out)
+    const result = typeof api.danmakuResult === 'function'
+      ? api.danmakuResult(url.searchParams)
+      : { xml: api.danmaku(url.searchParams), format: 'xml', count: 0 }
+    const out = result && result.xml && result.xml.indexOf('<i') >= 0 ? result.xml : EMPTY_DANMAKU_XML
+    const n = result && result.count != null ? Number(result.count) || 0 : countTags(out)
     const buf = Buffer.from(out, 'utf8')
     res.writeHead(200, {
       'Content-Type': 'text/xml; charset=utf-8',
       'Content-Length': buf.length,
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Expose-Headers': 'X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Empty',
+      'Access-Control-Expose-Headers': 'X-Danmaku-Source,X-Danmaku-Format,X-Danmaku-Count,X-Danmaku-Empty',
       'X-Danmaku-Source': 'bilibili',
+      'X-Danmaku-Format': result && result.format ? result.format : 'xml',
       'X-Danmaku-Count': String(n),
       ...(n === 0 ? { 'X-Danmaku-Empty': '1' } : {}),
       'Cache-Control': 'no-cache',

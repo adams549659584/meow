@@ -4,22 +4,26 @@
 // 参考开源实现：
 //   · PiliPlus（GPL-3.0）lib/http/*.dart、lib/utils/wbi_sign.dart
 //   · newBV（MIT）BiliHttpApi.kt / ApiSign.kt / LoginRepository.kt
-// 只使用 Web 端公开接口，不依赖 App 签名 / gRPC / protobuf。
+// 只使用 Web 端公开接口（含 seg.so 弹幕 protobuf 与直播 WebSocket 公开协议），
+// 不依赖 App 签名 / gRPC。
 
 'use strict'
 
 const nodeCrypto = require('crypto')
 const host = require('./bili-host')
+const danmakuProto = require('./bili-danmaku-proto')
 
 const API = 'https://api.bilibili.com'
 const PASSPORT = 'https://passport.bilibili.com'
 const LIVE_BASE = 'https://api.live.bilibili.com'
+const VC_BASE = 'https://api.vc.bilibili.com'
 // B 站官方「高能进度条」数据（原 api.bilibili.com/pbp/data 已 404，现走 bvc 域名）
 const PBP_BASE = 'https://bvc.bilivideo.com'
 const REFERER = 'https://www.bilibili.com'
 const LIVE_REFERER = 'https://live.bilibili.com'
 
 const ACCOUNT_TID = '__bili_account__'
+const MESSAGE_TID = '__bili_messages__'
 // archive/related 单页候选上限；官方接口通常返回约 40 条，且没有分页参数。
 const BILI_RELATED_LIMIT = 40
 
@@ -66,6 +70,7 @@ const RANK_ZONES = [
 
 const HOME_CLASSES = [
   { type_id: ACCOUNT_TID, type_name: '配置' },
+  { type_id: MESSAGE_TID, type_name: '消息' },
   { type_id: 'recommend', type_name: '推荐' },
   { type_id: 'popular', type_name: '热门' },
   { type_id: 'weekly', type_name: '每周必看' },
@@ -467,6 +472,16 @@ function createClient(overrides) {
   const playerInfoCache = new Map()
 const pgcSkipCache = new Map()
 const pbpCache = new Map()
+  /** seg.so protobuf 弹幕转换结果缓存：cid|duration → { at, xml, format, count } */
+  const danmakuCache = new Map()
+  const DANMAKU_CACHE_TTL = 10 * 60 * 1000
+  const DANMAKU_CACHE_MAX = 24
+  /** 官方 AI 总结缓存：bvid|cid|ep → { at, value } */
+  const aiSummaryCache = new Map()
+  const AI_SUMMARY_CACHE_TTL = 10 * 60 * 1000
+  /** 直播弹幕认证信息缓存：roomid → { at, value } */
+  const liveDanmuInfoCache = new Map()
+  let guestBuvidCookie = ''
 
   function hasLoginCookie() {
     try {
@@ -563,7 +578,10 @@ const pbpCache = new Map()
     const r = D.request(url, {
       timeout: o.timeout || 4500,
       referer: o.referer || REFERER,
-      method: 'GET',
+      method: o.method || 'GET',
+      headers: o.headers,
+      body: o.body,
+      cookie: o.cookie,
     })
     if (!r.json) {
       if (r.status >= 400) throw new BiliError(-1, 'B 站接口 HTTP ' + r.status + '（' + path + '）')
@@ -574,15 +592,40 @@ const pbpCache = new Map()
     return j
   }
 
-  /** 直播接口（api.live.bilibili.com），不走账号 API 域名。 */
-  function requestLive(path, params, opts) {
+  /** 直播 / 大会员等 vc 域接口（api.vc.bilibili.com）。 */
+  function requestVc(path, params, opts) {
     const o = opts || {}
     const q = queryString(params || {}, false)
+    const url = VC_BASE + path + (q ? '?' + q : '')
+    const r = D.request(url, {
+      timeout: o.timeout || 4500,
+      referer: o.referer || REFERER,
+      method: o.method || 'GET',
+      headers: o.headers,
+      body: o.body,
+      cookie: o.cookie,
+    })
+    if (!r.json) {
+      if (r.status >= 400) throw new BiliError(-1, 'B 站消息接口 HTTP ' + r.status + '（' + path + '）')
+      throw new BiliError(-1, 'B 站消息接口返回非 JSON（' + path + '）')
+    }
+    const j = r.json
+    if (Number(j.code) !== 0) throw new BiliError(Number(j.code) || -1, mapBiliCode(j.code, j.message || j.msg))
+    return j
+  }
+
+  /** 直播接口（api.live.bilibili.com），不走账号 API 域名；opts.wbi=true 时带 WBI 签名。 */
+  function requestLive(path, params, opts) {
+    const o = opts || {}
+    const q = queryString(params || {}, o.wbi === true)
     const url = LIVE_BASE + path + (q ? '?' + q : '')
     const r = D.request(url, {
       timeout: o.timeout || 4500,
       referer: o.referer || LIVE_REFERER,
-      method: 'GET',
+      method: o.method || 'GET',
+      headers: o.headers,
+      body: o.body,
+      cookie: o.cookie,
     })
     if (!r.json) {
       if (r.status >= 400) throw new BiliError(-1, 'B 站直播接口 HTTP ' + r.status + '（' + path + '）')
@@ -2246,11 +2289,12 @@ const pbpCache = new Map()
     return '/api/bili/mpd?' + q.toString()
   }
 
-  function danmakuPath(p) {
+  function danmakuPath(p, duration) {
     const q = new URLSearchParams()
     if (p.cid) q.set('cid', String(p.cid))
     if (p.bvid) q.set('bvid', String(p.bvid))
     if (p.aid) q.set('aid', String(p.aid))
+    if (Number(duration) > 0) q.set('duration', String(Math.round(Number(duration))))
     return '/api/bili/danmaku?' + q.toString()
   }
 
@@ -2329,7 +2373,7 @@ const pbpCache = new Map()
         header: {},
         codec: String(cfg.codec || 'auto'),
         qualities,
-        danmaku: danmakuPath(ep),
+        danmaku: danmakuPath(ep, entry.duration),
         ...dimFields,
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
       }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField, seriesField)
@@ -2345,7 +2389,7 @@ const pbpCache = new Map()
         header: {},
         codec: String(cfg.codec || 'auto'),
         qualities: [{ name: '默认画质', url }],
-        danmaku: danmakuPath(ep),
+        danmaku: danmakuPath(ep, entry.duration),
         ...(p.kind === 'ugc' ? { bvid: ep.bvid || '', cid: ep.cid || '', aid: ep.aid || '' } : {}),
       }, subs.length ? { subs } : {}, playInfo.highlights.length ? { highlights: playInfo.highlights } : {}, pbpEnergy ? { energy: pbpEnergy } : {}, skipField, seriesField)
     }
@@ -2730,17 +2774,572 @@ const pbpCache = new Map()
     return buildMpdXml(entry.dash, entry.duration, qn, codec)
   }
 
-  function danmaku(query) {
+  /**
+   * 新版弹幕：/x/v2/dm/web/seg.so 按 6 分钟分段返回 protobuf。
+   * 分段索引从 1 开始；已知片长时按片长收敛，未知片长最多探 12 段（避免长片漫无边界）。
+   */
+  function fetchDanmakuSegments(cid, aid, duration) {
+    const segCount = duration > 0
+      ? Math.min(60, Math.max(1, Math.ceil(duration / 360)))
+      : 12
+    const out = []
+    for (let seg = 1; seg <= segCount; seg++) {
+      const params = { type: 1, oid: cid, segment_index: seg }
+      if (aid) params.pid = aid
+      const r = D.request(API + '/x/v2/dm/web/seg.so?' + queryString(params, false), {
+        timeout: 4500,
+        referer: REFERER,
+      })
+      if (!r || r.status < 200 || r.status >= 400) {
+        if (seg === 1) throw new Error('B 站弹幕分段接口 HTTP ' + ((r && r.status) || 0))
+        break
+      }
+      const buf = r.buffer
+      if (!buf || !buf.length) {
+        if (seg === 1) return []
+        break
+      }
+      let elems = []
+      try {
+        elems = danmakuProto.decodeSegReply(buf)
+      } catch (e) {
+        if (seg === 1) throw e
+        break
+      }
+      if (!elems.length) {
+        if (seg === 1) return []
+        break
+      }
+      for (const el of elems) out.push(el)
+      if (duration > 0 && seg >= segCount) break
+    }
+    return out
+  }
+
+  function mergeDanmakuElems(list) {
+    const seen = new Set()
+    const out = []
+    for (const e of list) {
+      if (!e || !e.content) continue
+      const id = String(e.idStr || e.id || '')
+      const key = id || (e.progress + '|' + e.mode + '|' + e.content)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(e)
+    }
+    return out
+  }
+
+  /**
+   * 返回 { xml, format, count }：protobuf seg.so 优先，失败/空包回退旧 XML 接口。
+   */
+  function danmakuResult(query) {
     const q = parseQueryLike(query)
     const cid = String(q.cid || '').replace(/[^\d]/g, '')
     if (!cid) throw new Error('弹幕参数缺少 cid')
-    const r = D.request(API + '/x/v1/dm/list.so?oid=' + cid, {
-      timeout: 4500,
-      referer: REFERER,
+    const aid = String(q.aid || '').replace(/[^\d]/g, '')
+    const duration = Number(q.duration) || 0
+    const cacheKey = cid + '|' + aid + '|' + (duration > 0 ? Math.round(duration) : '')
+    const hit = danmakuCache.get(cacheKey)
+    if (hit && Date.now() - hit.at < DANMAKU_CACHE_TTL) {
+      return { xml: hit.xml, format: hit.format, count: hit.count }
+    }
+    let xml = ''
+    let format = 'xml'
+    let count = 0
+    try {
+      const elems = mergeDanmakuElems(fetchDanmakuSegments(cid, aid, duration))
+      if (elems.length) {
+        xml = danmakuProto.toDanmakuXml(elems)
+        format = 'protobuf'
+        count = elems.length
+      }
+    } catch (_) { /* fallback to XML below */ }
+    if (!xml) {
+      try {
+        const r = D.request(API + '/x/v1/dm/list.so?oid=' + cid, {
+          timeout: 4500,
+          referer: REFERER,
+        })
+        const text = String(r.text || '').trim()
+        if (text && text.indexOf('<i') >= 0 && text.indexOf('</i>') >= 0) {
+          xml = text
+          format = 'xml'
+          const m = text.match(/<d\b/g)
+          count = m ? m.length : 0
+        }
+      } catch (_) { /* empty below */ }
+    }
+    if (!xml) {
+      xml = danmakuProto.EMPTY_DANMAKU_XML
+      format = 'xml'
+      count = 0
+    }
+    if (danmakuCache.size >= DANMAKU_CACHE_MAX) {
+      danmakuCache.delete(danmakuCache.keys().next().value)
+    }
+    danmakuCache.set(cacheKey, { at: Date.now(), xml, format, count })
+    return { xml, format, count }
+  }
+
+  function danmaku(query) {
+    return danmakuResult(query).xml
+  }
+
+  // ---------------------------------------------------------------- B 站官方 AI 总结（站点专属，不接通用 AI 面板）
+
+  function resolveAiTarget(input) {
+    const b = input || {}
+    const raw = String(b.id || b.raw || '').trim()
+    let bvid = String(b.bvid || '').trim()
+    let aid = String(b.aid || '').trim()
+    let cid = String(b.cid || '').trim()
+    let ep = String(b.ep || '').trim()
+    let upMid = String(b.up_mid || b.upMid || '').trim()
+
+    let m = /^bili:ugc:(BV[^:]+):(\d+):(\d+)/i.exec(raw)
+    if (m) {
+      bvid = bvid || m[1]
+      cid = cid || m[2]
+      aid = aid || m[3]
+    }
+    m = /^bili:pgc:(?:ep)?(\d+):(\d+):([^:]*)/i.exec(raw)
+    if (m) {
+      ep = ep || m[1]
+      cid = cid || m[2]
+      bvid = bvid || m[3]
+    }
+    if (raw && !bvid && !aid && !ep) {
+      const bv = /(BV[0-9A-Za-z]+)/i.exec(raw)
+      if (bv) bvid = bv[1]
+      else {
+        const av = /^av(\d+)$/i.exec(raw) || /^(\d+)$/.exec(raw)
+        if (av) aid = av[1]
+      }
+    }
+    if (/^ss\d+$/i.test(raw) && !ep) {
+      try {
+        const j = requestApi('/pgc/view/web/season', { season_id: raw.slice(2) }, { timeout: 4500 })
+        const x = j.result || j.data || {}
+        const eps = Array.isArray(x.episodes) ? x.episodes : []
+        const first = eps.find((e) => e && (e.aid || e.cid))
+        if (first) {
+          ep = String(first.id || first.ep_id || '')
+          aid = aid || String(first.aid || '')
+          cid = cid || String(first.cid || '')
+          bvid = bvid || String(first.bvid || '')
+        }
+        if (!upMid) upMid = String((x.up_info && x.up_info.mid) || x.up_mid || '')
+      } catch (_) { /* fallback below */ }
+    }
+    if (ep && (!cid || !bvid || !aid || !upMid)) {
+      try {
+        const j = requestApi('/pgc/view/web/season', { ep_id: ep }, { timeout: 4500 })
+        const x = j.result || j.data || {}
+        const eps = Array.isArray(x.episodes) ? x.episodes : []
+        const hit = eps.find((e) => e && (String(e.id || e.ep_id || '') === String(ep) || String(e.ep_id || '') === String(ep))) || eps[0]
+        if (hit) {
+          aid = aid || String(hit.aid || '')
+          cid = cid || String(hit.cid || '')
+          bvid = bvid || String(hit.bvid || '')
+        }
+        if (!upMid) upMid = String((x.up_info && x.up_info.mid) || x.up_mid || '')
+      } catch (_) { /* fallback below */ }
+    }
+    if ((bvid || aid) && (!cid || !upMid)) {
+      try {
+        const j = requestApi('/x/web-interface/view', bvid ? { bvid } : { aid }, { timeout: 4500 })
+        const d = j.data || {}
+        if (!cid && d.cid) cid = String(d.cid)
+        if (!bvid && d.bvid) bvid = String(d.bvid)
+        if (!aid && d.aid) aid = String(d.aid)
+        if (!upMid && d.owner && d.owner.mid) upMid = String(d.owner.mid)
+      } catch (e) {
+        if (!cid) throw e
+      }
+    }
+    if (!cid) throw new Error('无法解析视频 CID，暂不能获取 B 站官方 AI 总结')
+    if (!bvid && !aid) throw new Error('无法解析视频 BV/aid，暂不能获取 B 站官方 AI 总结')
+    return { bvid, aid, cid, ep, upMid }
+  }
+
+  function normalizeAiSummary(data) {
+    const d = data && typeof data === 'object' ? data : {}
+    const mr = d.model_result && typeof d.model_result === 'object' ? d.model_result : {}
+    const summary = cleanText(String(mr.summary || '').trim())
+    const rawOutline = Array.isArray(mr.outline) ? mr.outline : []
+    const outline = []
+    for (let i = 0; i < rawOutline.length; i++) {
+      const o = rawOutline[i]
+      if (!o || typeof o !== 'object') continue
+      const points = []
+      const rawPoints = Array.isArray(o.part_outline) ? o.part_outline : []
+      for (const p of rawPoints) {
+        if (!p || typeof p !== 'object') continue
+        const content = cleanText(String(p.content || '').trim())
+        if (!content) continue
+        points.push({ timestamp: Math.max(0, Number(p.timestamp) || 0), content })
+      }
+      const title = cleanText(String(o.title || '').trim()) || ('第 ' + (outline.length + 1) + ' 段')
+      if (!title && !points.length) continue
+      outline.push({ title, timestamp: Math.max(0, Number(o.timestamp) || 0), points })
+    }
+    let subtitleCount = 0
+    const subs = Array.isArray(mr.subtitle) ? mr.subtitle : []
+    for (const s of subs) {
+      if (s && Array.isArray(s.part_subtitle)) subtitleCount += s.part_subtitle.length
+    }
+    const rawCode = Number(d.code)
+    const code = Number.isFinite(rawCode) ? rawCode : (summary || outline.length ? 0 : -1)
+    const hasSummary = code === 0 && !!(summary || outline.length)
+    let msg = ''
+    if (!hasSummary) {
+      if (code === 1) msg = 'B 站尚未生成 AI 总结（未识别到语音，或仍在生成队列中）'
+      else msg = 'B 站暂不支持这个视频的 AI 总结（可能是敏感内容或未开放）'
+    }
+    return {
+      ok: true,
+      hasSummary,
+      code,
+      msg,
+      summary,
+      outline,
+      resultType: Number(mr.result_type) || 0,
+      subtitleCount,
+      stid: String(d.stid || ''),
+      likeNum: Number(d.like_num) || 0,
+      dislikeNum: Number(d.dislike_num) || 0,
+    }
+  }
+
+  function aiSummary(input) {
+    if (!hasLoginCookie()) {
+      throw new BiliError(-101, '请先登录 B 站账号后再使用 B 站官方 AI 总结')
+    }
+    const target = resolveAiTarget(input)
+    const key = [target.bvid, target.aid, target.cid, target.ep].join('|')
+    const hit = aiSummaryCache.get(key)
+    if (hit && Date.now() - hit.at < (hit.value.hasSummary ? AI_SUMMARY_CACHE_TTL : 60 * 1000)) {
+      return Object.assign({}, hit.value, { target })
+    }
+    const params = { cid: target.cid }
+    if (target.bvid) params.bvid = target.bvid
+    else if (target.aid) params.aid = target.aid
+    if (target.upMid) params.up_mid = target.upMid
+    const j = requestApi('/x/web-interface/view/conclusion/get', params, {
+      wbi: true,
+      timeout: 6000,
+      referer: target.bvid ? (REFERER + '/video/' + target.bvid) : REFERER,
     })
-    const text = String(r.text || '').trim()
-    if (text && text.indexOf('<i') >= 0 && text.indexOf('</i>') >= 0) return text
-    return '<?xml version="1.0" encoding="UTF-8"?><i></i>'
+    const value = normalizeAiSummary(j.data || {})
+    if (aiSummaryCache.size >= 24) aiSummaryCache.delete(aiSummaryCache.keys().next().value)
+    aiSummaryCache.set(key, { at: Date.now(), value })
+    return Object.assign({}, value, { target })
+  }
+
+  // ---------------------------------------------------------------- 直播弹幕认证信息（WSS 由 bili-live-danmaku.js 连接）
+
+  function liveDanmuInfo(roomid) {
+    const room = String(roomid || '').trim()
+    if (!/^\d+$/.test(room)) throw new Error('缺少有效的直播间号')
+    const hit = liveDanmuInfoCache.get(room)
+    if (hit && Date.now() - hit.at < 5 * 60 * 1000) {
+      return Object.assign({}, hit.value, { hosts: hit.value.hosts.map((h) => Object.assign({}, h)) })
+    }
+    let cookie = ''
+    try {
+      if (hasLoginCookie()) {
+        ensureBuvidCookie()
+        cookie = String(D.readCookie() || '')
+      } else {
+        if (!guestBuvidCookie) {
+          const rnd = nodeCrypto.randomBytes(16).toString('hex').toUpperCase()
+          guestBuvidCookie = 'buvid3=' + rnd + 'infoc; b_nut=' + Math.floor(Date.now() / 1000)
+        }
+        cookie = guestBuvidCookie
+      }
+    } catch (_) { /* 游客也允许试一次 */ }
+    let realRoom = room
+    let uid = ''
+    try { uid = myMid() || '' } catch (_) { uid = '' }
+    try {
+      const info = requestLive('/room/v1/Room/get_info', { room_id: room }, {
+        timeout: 4000,
+        referer: LIVE_REFERER + '/' + room,
+        cookie,
+      })
+      const d = info.data || {}
+      if (d.room_id) realRoom = String(d.room_id)
+      if (!uid && d.uid) uid = String(d.uid)
+    } catch (_) { /* 短号兜底用传入房间号 */ }
+    const j = requestLive('/xlive/web-room/v1/index/getDanmuInfo', { id: realRoom, type: 0 }, {
+      wbi: true,
+      timeout: 5000,
+      referer: LIVE_REFERER + '/' + realRoom,
+      cookie,
+    })
+    const d = j.data || {}
+    const token = String(d.token || '')
+    if (!token) throw new Error('B 站直播弹幕认证没有返回 token')
+    const hosts = (Array.isArray(d.host_list) ? d.host_list : [])
+      .filter((h) => h && h.host)
+      .map((h) => ({
+        host: String(h.host),
+        port: Number(h.wss_port) || 443,
+        wsPort: Number(h.ws_port) || 2244,
+      }))
+    if (!hosts.length) hosts.push({ host: 'broadcastlv.chat.bilibili.com', port: 443, wsPort: 2244 })
+    const value = { ok: true, roomid: realRoom, uid: uid || '0', token, hosts }
+    if (liveDanmuInfoCache.size >= 16) liveDanmuInfoCache.delete(liveDanmuInfoCache.keys().next().value)
+    liveDanmuInfoCache.set(room, { at: Date.now(), value })
+    return Object.assign({}, value, { hosts: hosts.map((h) => Object.assign({}, h)) })
+  }
+
+  // ---------------------------------------------------------------- 消息中心（回复 / @ / 点赞 / 私信）
+
+  function msgUser(raw) {
+    const u = raw && typeof raw === 'object' ? raw : {}
+    return {
+      mid: String(u.mid || u.uid || ''),
+      uname: cleanText(String(u.nickname || u.uname || u.name || '').trim()),
+      avatar: normalizePic(String(u.avatar || u.face || u.pic_url || '')),
+    }
+  }
+
+  function textFromMessageContent(raw) {
+    const s = String(raw == null ? '' : raw).trim()
+    if (!s) return ''
+    try {
+      const j = JSON.parse(s)
+      if (j && typeof j === 'object') {
+        const parts = []
+        const push = (v) => {
+          const t = cleanText(String(v == null ? '' : v).trim())
+          if (t && !parts.includes(t)) parts.push(t)
+        }
+        if (j.title && j.content && j.title !== j.content) push(j.title)
+        push(j.content)
+        push(j.text)
+        push(j.desc)
+        if (!parts.length && Array.isArray(j.pictures)) parts.push('[图片]')
+        return parts.join(' · ')
+      }
+    } catch (_) { /* 不是 JSON 就当纯文本 */ }
+    return cleanText(s)
+  }
+
+  function normalizeMsgItem(kind, raw) {
+    const r = raw && typeof raw === 'object' ? raw : {}
+    const item = r.item && typeof r.item === 'object' ? r.item : {}
+    if (kind === 'like') {
+      const users = (Array.isArray(r.users) ? r.users : []).map(msgUser).filter((u) => u.uname || u.mid)
+      return {
+        id: String(r.id || ''),
+        kind,
+        user: users[0] || { mid: '', uname: '', avatar: '' },
+        users,
+        counts: Number(r.counts) || users.length,
+        title: cleanText(String(item.business || '赞').trim()),
+        content: textFromMessageContent(item.title || item.desc || '') || '赞了你的内容',
+        context: '',
+        business: String(item.business || ''),
+        businessId: Number(item.business_id) || 0,
+        subjectId: String(item.subject_id || ''),
+        rootId: String(item.root_id || ''),
+        sourceId: String(item.source_id || ''),
+        targetId: String(item.target_id || ''),
+        uri: String(item.uri || ''),
+        nativeUri: String(item.native_uri || ''),
+        image: normalizePic(String(item.image || '')),
+        time: Number(r.like_time) || 0,
+      }
+    }
+    return {
+      id: String(r.id || ''),
+      kind,
+      user: msgUser(r.user),
+      title: cleanText(String(item.business || item.type || '').trim()),
+      content: textFromMessageContent(item.source_content || item.message || item.title || ''),
+      context: cleanText(String(item.title || '').trim()),
+      targetContent: textFromMessageContent(item.target_reply_content || item.root_reply_content || ''),
+      business: String(item.business || ''),
+      businessId: Number(item.business_id) || 0,
+      subjectId: String(item.subject_id || ''),
+      rootId: String(item.root_id || ''),
+      sourceId: String(item.source_id || ''),
+      targetId: String(item.target_id || ''),
+      uri: String(item.uri || ''),
+      nativeUri: String(item.native_uri || ''),
+      image: normalizePic(String(item.image || '')),
+      time: Number(r.reply_time || r.at_time) || 0,
+    }
+  }
+
+  function normalizeChatSession(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {}
+    const info = r.account_info && typeof r.account_info === 'object' ? r.account_info : {}
+    const lm = r.last_msg && typeof r.last_msg === 'object' ? r.last_msg : {}
+    return {
+      talkerId: String(r.talker_id || ''),
+      sessionType: Number(r.session_type) || 1,
+      name: cleanText(String(info.name || r.group_name || ('用户 ' + String(r.talker_id || ''))).trim()),
+      avatar: normalizePic(String(info.pic_url || r.group_cover || '')),
+      content: textFromMessageContent(lm.content || ''),
+      msgType: Number(lm.msg_type) || 0,
+      time: Number(lm.timestamp) || Math.floor((Number(r.session_ts) || 0) / 1000) || 0,
+      unread: Number(r.unread_count) || 0,
+      followed: Number(r.is_follow) === 1,
+    }
+  }
+
+  function normalizeChatMessage(raw, myId) {
+    const r = raw && typeof raw === 'object' ? raw : {}
+    const msgType = Number(r.msg_type) || 0
+    let content = textFromMessageContent(r.content || '')
+    if (!content) {
+      if (msgType === 2 || msgType === 6 || msgType === 13) content = '[图片]'
+      else if (msgType === 5) content = '[消息已撤回]'
+      else if (msgType === 11) content = '[视频卡片]'
+      else content = '[消息]'
+    }
+    const senderUid = String(r.sender_uid || '')
+    return {
+      id: String(r.msg_key || r.msg_seqno || ''),
+      senderUid,
+      mine: !!myId && senderUid === String(myId),
+      content,
+      time: Number(r.timestamp) || 0,
+      msgType,
+    }
+  }
+
+  function messageUnread() {
+    const j = requestApi('/x/msgfeed/unread', { build: 0, mobi_app: 'web' }, { timeout: 4000 })
+    const d = j.data || {}
+    let chat = 0
+    try {
+      const s = requestVc('/session_svr/v1/session_svr/single_unread', {
+        unread_type: 0,
+        show_unfollow_list: 1,
+        show_dustbin: 1,
+        build: 0,
+        mobi_app: 'web',
+      }, { timeout: 4000 })
+      const sd = s.data || {}
+      chat = (Number(sd.follow_unread) || 0) + (Number(sd.unfollow_unread) || 0)
+    } catch (_) { /* 私信未读数失败不挡主通知 */ }
+    return {
+      ok: true,
+      loggedIn: true,
+      reply: Number(d.reply) || 0,
+      at: Number(d.at) || 0,
+      like: Number(d.recv_like != null ? d.recv_like : d.like) || 0,
+      sysMsg: Number(d.sys_msg) || 0,
+      chat,
+    }
+  }
+
+  function messageList(payload) {
+    const b = payload || {}
+    const kind = String(b.kind || 'reply').toLowerCase()
+    const cursorId = b.cursor_id != null ? String(b.cursor_id) : (b.id != null ? String(b.id) : '')
+    const cursorTime = b.cursor_time != null ? String(b.cursor_time) : (b.time != null ? String(b.time) : '')
+    if (kind === 'reply' || kind === 'at' || kind === 'like') {
+      const timeParam = kind === 'at' ? 'at_time' : kind === 'like' ? 'like_time' : 'reply_time'
+      const params = { platform: 'web', mobi_app: 'web', build: 0, web_location: '333.40164' }
+      if (cursorId) params.id = cursorId
+      if (cursorTime) params[timeParam] = cursorTime
+      const j = requestApi('/x/msgfeed/' + kind, params, { timeout: 4500 })
+      const d = j.data || {}
+      let rawItems = []
+      let cursorRaw = d.cursor && typeof d.cursor === 'object' ? d.cursor : {}
+      if (kind === 'like') {
+        const latest = d.latest && Array.isArray(d.latest.items) ? d.latest.items : []
+        const total = d.total && Array.isArray(d.total.items) ? d.total.items : []
+        rawItems = latest.concat(total)
+        cursorRaw = (d.total && d.total.cursor) || cursorRaw
+      } else {
+        rawItems = Array.isArray(d.items) ? d.items : []
+      }
+      const seen = new Set()
+      const items = []
+      for (const raw of rawItems) {
+        const v = normalizeMsgItem(kind, raw)
+        if (!v.id || seen.has(v.id)) continue
+        seen.add(v.id)
+        items.push(v)
+      }
+      const cursor = {
+        id: cursorRaw.id != null ? String(cursorRaw.id) : '',
+        time: Number(cursorRaw.time) || 0,
+        end: !!cursorRaw.is_end,
+      }
+      return { ok: true, loggedIn: true, kind, items, cursor, hasMore: !cursor.end }
+    }
+    if (kind === 'chat') {
+      const j = requestVc('/session_svr/v1/session_svr/get_sessions', {
+        session_type: 4,
+        group_fold: 0,
+        unfollow_fold: 0,
+        sort_rule: 2,
+        size: 30,
+        build: 0,
+        mobi_app: 'web',
+      }, { timeout: 5000 })
+      const d = j.data || {}
+      const rawList = Array.isArray(d.session_list) ? d.session_list : []
+      const rawSys = d.system_msg && typeof d.system_msg === 'object' ? Object.values(d.system_msg) : []
+      const items = []
+      const seen = new Set()
+      for (const raw of rawList.concat(rawSys)) {
+        const v = normalizeChatSession(raw)
+        const key = v.talkerId + '|' + v.sessionType
+        if (!v.talkerId || seen.has(key)) continue
+        seen.add(key)
+        items.push(v)
+      }
+      return {
+        ok: true,
+        loggedIn: true,
+        kind,
+        items,
+        cursor: { id: '', time: 0, end: Number(d.has_more) !== 1 },
+        hasMore: Number(d.has_more) === 1,
+      }
+    }
+    throw new Error('不支持的消息类型：' + kind)
+  }
+
+  function messageChatDetail(payload) {
+    const b = payload || {}
+    const talkerId = String(b.talker_id || b.talkerId || '').trim()
+    if (!/^\d+$/.test(talkerId)) throw new Error('缺少会话 talker_id')
+    const sessionType = Number(b.session_type) || 1
+    const j = requestVc('/svr_sync/v1/svr_sync/fetch_session_msgs', {
+      talker_id: talkerId,
+      session_type: sessionType,
+      size: 50,
+      build: 0,
+      mobi_app: 'web',
+    }, { timeout: 5000 })
+    const d = j.data || {}
+    const rawList = Array.isArray(d.messages) ? d.messages : []
+    const myId = myMid()
+    const items = rawList.map((m) => normalizeChatMessage(m, myId)).filter((m) => m.id || m.content)
+    items.sort((a, b2) => (a.time || 0) - (b2.time || 0))
+    return { ok: true, loggedIn: true, talkerId, sessionType, items }
+  }
+
+  function messages(payload) {
+    const b = payload || {}
+    const op = String(b.op || 'unread').toLowerCase()
+    if (!hasLoginCookie()) {
+      return { ok: false, loggedIn: false, msg: '请先登录 B 站账号后再查看消息中心' }
+    }
+    if (op === 'unread') return messageUnread()
+    if (op === 'list') return messageList(b)
+    if (op === 'chat_detail') return messageChatDetail(b)
+    throw new Error('不支持的消息操作：' + op)
   }
 
   // ---------------------------------------------------------------- 互动（写操作）
@@ -3333,6 +3932,10 @@ const pbpCache = new Map()
     replies,
     buildMpd,
     danmaku,
+    danmakuResult,
+    aiSummary,
+    liveDanmuInfo,
+    messages,
     livePlaylist,
     subtitleVtt,
     accountStatus,
@@ -3391,6 +3994,7 @@ const defaultClient = createClient()
 
 module.exports = {
   ACCOUNT_TID,
+  MESSAGE_TID,
   HOME_CLASSES,
   HOME_FILTERS,
   RANK_ZONES,
@@ -3416,6 +4020,10 @@ module.exports = {
   replies: (id, opts) => defaultClient.replies(id, opts),
   buildMpd: (q) => defaultClient.buildMpd(q),
   danmaku: (q) => defaultClient.danmaku(q),
+  danmakuResult: (q) => defaultClient.danmakuResult(q),
+  aiSummary: (input) => defaultClient.aiSummary(input),
+  liveDanmuInfo: (roomid) => defaultClient.liveDanmuInfo(roomid),
+  messages: (payload) => defaultClient.messages(payload),
   livePlaylist: (q) => defaultClient.livePlaylist(q),
   subtitleVtt: (q) => defaultClient.subtitleVtt(q),
   accountStatus: () => defaultClient.accountStatus(),

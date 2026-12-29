@@ -268,20 +268,30 @@ function request(url, opts) {
     throw new Error('B 站网络请求失败：' + String((e && e.message) || e))
   }
   const status = Number(res && res.status) || 0
+  let buffer = null
+  try {
+    if (typeof res.buffer === 'function') buffer = Buffer.from(res.buffer())
+    else if (typeof res.arrayBuffer === 'function') buffer = Buffer.from(res.arrayBuffer())
+    else if (Buffer.isBuffer(res && res.body)) buffer = res.body
+  } catch (_) {
+    buffer = null
+  }
   let text = ''
   try {
     text = typeof res.text === 'function' ? res.text() : String((res && res.body) || '')
   } catch (_) {
     text = ''
   }
+  if (buffer && !text) text = buffer.toString('utf8')
   let json = null
-  try { json = JSON.parse(text) } catch (_) { /* 非 JSON（XML / HTML） */ }
+  try { json = JSON.parse(text) } catch (_) { /* 非 JSON（XML / HTML / protobuf） */ }
   return {
     status,
     ok: status >= 200 && status < 400,
     headers: (res && res.headers) || {},
     text,
     json,
+    buffer,
   }
 }
 

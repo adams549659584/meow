@@ -870,3 +870,26 @@ TV/Node 载荷（`node-payload-drpy.zip` 与 `node-payload-park.zip`）都包含
   弹幕发送 `rnd`/撤回/举报）、三连、历史/稍后再看管理、空间信息与风控文案、完整画质阶梯与默认档位、相关推荐与楼中楼、
   PGC skip 与 view_points 等，共 28 项）已加入 `server/drpy/package.json` 的 `test` 链；前端单测见
   `tests/bili-skip-and-weight.test.ts`、`tests/bili-advanced-interactions.test.ts`、`tests/bili-codec.test.ts`。
+* 2026-12-29 AI 总结 / protobuf 弹幕 / 直播弹幕 / 消息中心 / 播放页评论区：
+  - `bili-danmaku-proto.js` 手写解码 `DmSegMobileReply/DanmakuElem`（保留 idStr/weight/mode），`danmakuResult()` 优先请求
+    `/x/v2/dm/web/seg.so`（6 分钟分段），失败回退 `/x/v1/dm/list.so`，响应头 `X-Danmaku-Format` 标明 protobuf/xml。
+  - `aiSummary()`（B 站官方能力，不接通用 AI 助手面板）：WBI 调 `/x/web-interface/view/conclusion/get`，归一
+    summary/outline/points/subtitleCount，10 分钟缓存；播放页 B 菜单「AI 总结」右侧抽屉与详情页「AI 总结」居中弹框共用
+    `BiliAiSummaryPanel.vue`，可点击提纲时间点跳转。
+  - `bili-live-danmaku.js`（Node 18 兼容 tls WebSocket）连接直播 `getDanmuInfo` 的 WSS，op=2/3 心跳、protover=2/3 解包，
+    提取 `DANMU_MSG`/`SUPER_CHAT_MESSAGE`/`SEND_GIFT`；Manager 环形缓冲 200 条，前端每 1.2s 增量轮询，空闲 35s 断开。
+    直播播放页左上角显示实时弹幕，B 菜单「直播弹幕」可开关；`watch([curBiliLiveRoom, biliLiveDmEnabled])` 必须带
+    `{ immediate: true }`，否则深链进入时首屏不会开始轮询（实测）。
+  - `messages()`（回复我的/@我的/收到的赞/私信）接入 `BiliMessageDialog.vue`，首页「消息」伪胶囊 `__bili_messages__`
+    统一跳过默认分类、快照恢复与滑动选中；私信支持会话列表与聊天记录。
+  - 播放页 B 菜单新增「评论」（右侧 `BiliCommentsPanel.vue`，最热/最新、发评论、点赞、楼中楼、回复、图片、长评论展开，
+    打开时左侧视频继续播放且弹幕继续渲染）与「AI 总结」「直播弹幕」；子面板互斥、点击空白关闭、共用返回链，
+    `data-tv-first/keep-open/scope` 接入 TV 方向键；AI 面板/评论面板/消息弹框/详情 AI 弹框在 `.78` MuMu TV 实测
+    遥控方向键聚焦、滚动、OK 跳转（AI 提纲 0:01 跳转到 0:02）与返回键关闭通过。
+  - 单测：`bili.test.mjs` 新增 protobuf 解码、danmakuResult 回退、直播协议、AI 总结、消息中心、liveDanmuInfo、消息伪胶囊，
+    共 35 项通过。
+  - TV 方向键/滚动补修：详情页 AI 总结弹框（无音视频进度，提纲项不可点击）与消息中心回复列表/聊天详情（无可聚焦条目）的
+    滚动区补 `tabindex="0"` 作为 `data-tv-scroll` 焦点停靠点；消息中心私信会话列表有可聚焦会话按钮时不抢占焦点。
+    `.78` 复验：竖屏首页/消息中心（遥控切到私信、打开社区中心聊天、返回列表、滚动回复列表）、详情页 AI 弹框（竖屏打开/关闭）、
+    横屏播放页（遥控 B 图标→评论→方向键滚动评论列表→返回 B 菜单；B 图标→AI 总结→下移提纲→OK 跳转 0:01→返回），
+    评论区打开时视频继续播放且弹幕继续渲染。

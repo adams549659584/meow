@@ -35,6 +35,8 @@
     "bili-engine.js",
     "bili-host.js",
     "bili-api.js",
+    "bili-danmaku-proto.js",
+    "bili-live-danmaku.js",
     "hongguo-cms.js",
     "hongguo/UPSTREAM.md",
     "hongguo/server/config/config.json",

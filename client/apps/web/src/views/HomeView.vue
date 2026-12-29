@@ -8,6 +8,7 @@ import PosterCard from '@/components/common/PosterCard.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import BiliAccountDialog from '@/components/bili/BiliAccountDialog.vue'
+import BiliMessageDialog from '@/components/bili/BiliMessageDialog.vue'
 import {
   clearBiliHistory,
   clearBiliLater,
@@ -81,9 +82,11 @@ const loading = ref(false)
 const loadingMore = ref(false)
 const error = ref('')
 
-/** B 站源首页的第一个伪胶囊：点它打开账号/扫码/配置弹层，不切分类。 */
+/** B 站源首页的伪胶囊：配置打开账号弹层；消息打开消息中心，都不切分类。 */
 const BILI_ACCOUNT_TID = '__bili_account__'
+const BILI_MESSAGE_TID = '__bili_messages__'
 const biliAccountOpen = ref(false)
+const biliMessageOpen = ref(false)
 const isBiliSite = computed(() => {
   const s = store.sites.find((x) => x.key === site.value)
   const api = String(s?.api || '')
@@ -91,6 +94,12 @@ const isBiliSite = computed(() => {
 })
 function isBiliAccount(tid: string): boolean {
   return tid === BILI_ACCOUNT_TID
+}
+function isBiliMessage(tid: string): boolean {
+  return tid === BILI_MESSAGE_TID
+}
+function isBiliPseudo(tid: string): boolean {
+  return isBiliAccount(tid) || isBiliMessage(tid)
 }
 function isHongguoKey(key: string): boolean {
   if (!key) return false
@@ -109,7 +118,7 @@ function isHongguoFallbackHome(h: { class?: HomeClass[] }): boolean {
 }
 /** 默认分类永远跳过「配置」伪胶囊。 */
 function firstRealTid(cs: HomeClass[]): string {
-  return cs.find((c) => !isBiliAccount(c.type_id))?.type_id ?? ''
+  return cs.find((c) => !isBiliPseudo(c.type_id))?.type_id ?? ''
 }
 
 /**
@@ -623,9 +632,9 @@ function restoreHomeSnap(): boolean {
   pagecount.value = snap.pagecount || 0
   const want = savedTid(s)
   const chosenTid =
-    snap.tid && !isBiliAccount(snap.tid) && snap.classes?.some((c) => c.type_id === snap.tid)
+    snap.tid && !isBiliPseudo(snap.tid) && snap.classes?.some((c) => c.type_id === snap.tid)
       ? snap.tid
-      : want && !isBiliAccount(want) && snap.classes?.some((c) => c.type_id === want)
+      : want && !isBiliPseudo(want) && snap.classes?.some((c) => c.type_id === want)
         ? want
         : firstRealTid(snap.classes || [])
   activeTid.value = chosenTid
@@ -782,7 +791,7 @@ async function loadHome(retry = 0, silent = false) {
     if (classes.value.length) {
       // 记住用户上次选的分类：缓存恢复、静默刷新、换分类都靠它
       const want = activeTid.value || savedTid(siteAtStart)
-      activeTid.value = want && !isBiliAccount(want) && classes.value.some((c) => c.type_id === want)
+      activeTid.value = want && !isBiliPseudo(want) && classes.value.some((c) => c.type_id === want)
         ? want
         : firstRealTid(classes.value)
       if (isBiliSite.value && activeTid.value === 'favorite') void ensureFavFilters()
@@ -1260,6 +1269,10 @@ function switchClass(tid: string) {
     if (isBiliSite.value) biliAccountOpen.value = true
     return
   }
+  if (isBiliMessage(tid)) {
+    if (isBiliSite.value) biliMessageOpen.value = true
+    return
+  }
   if (tid === activeTid.value) return
   activeTid.value = tid
   // 换分类：旧筛选键可能不适用，清空重来
@@ -1283,7 +1296,7 @@ function switchClass(tid: string) {
 /** 页面级左右滑（竖屏）：右滑上一分类、左滑下一分类，到头不绕回。 */
 const rootEl = ref<HTMLElement | null>(null)
 function stepClass(delta: number) {
-  const nav = classes.value.filter((c) => !isBiliAccount(c.type_id))
+  const nav = classes.value.filter((c) => !isBiliPseudo(c.type_id))
   const i = nav.findIndex((c) => c.type_id === activeTid.value)
   const j = i + delta
   if (i < 0 || j < 0 || j >= classes.value.length || j >= nav.length) return
@@ -1389,6 +1402,10 @@ function onFilterFocus(e: FocusEvent): void {
   centerFilterChip(e.target as HTMLElement | null)
 }
 function openBiliAccountFromEmpty(): void {
+  if (isBiliSite.value) biliAccountOpen.value = true
+}
+function openBiliAccountFromMessage(): void {
+  biliMessageOpen.value = false
   if (isBiliSite.value) biliAccountOpen.value = true
 }
 
@@ -2331,5 +2348,14 @@ watch(
     :site="site"
     @changed="onBiliAccountChanged"
     @close="biliAccountOpen = false"
+  />
+
+  <!-- B 站消息中心（由「消息」伪胶囊打开） -->
+  <BiliMessageDialog
+    v-if="biliMessageOpen"
+    :open="biliMessageOpen"
+    :site="site"
+    @login="openBiliAccountFromMessage"
+    @close="biliMessageOpen = false"
   />
 </template>

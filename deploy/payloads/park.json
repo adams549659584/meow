@@ -42,6 +42,8 @@
     "bili-engine.js",
     "bili-host.js",
     "bili-api.js",
+    "bili-danmaku-proto.js",
+    "bili-live-danmaku.js",
     "sync-http.js",
     "sync-http-worker.js"
   ],
@@ -58,6 +60,8 @@
     "bili-engine.js",
     "bili-host.js",
     "bili-api.js",
+    "bili-danmaku-proto.js",
+    "bili-live-danmaku.js",
     "sync-http.js",
     "sync-http-worker.js",
     "package.json"
