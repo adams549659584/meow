@@ -51,7 +51,7 @@ function snapSet(key: string, data: SearchSnap): void {
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   cancelSearch,
@@ -77,7 +77,6 @@ import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
 import PosterCard from '@/components/common/PosterCard.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
-import TvSearchKeyboard from '@/components/common/TvSearchKeyboard.vue'
 import SearchSuggestPanel from '@/components/common/SearchSuggestPanel.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { useAppStore } from '@/stores/app'
@@ -104,6 +103,29 @@ import { isScoreRemarks } from '@/utils/remarks'
 import { isTvEnv, isTvShell, isWideLayout } from '@/compat/shell'
 import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
 import { fetchBiliSearchSuggest } from '@/api/bili'
+
+/**
+ * TV 横屏内置键盘连同拼音词库拆成独立异步 chunk：
+ * 只有 TV 横屏真正打开键盘时才下载/解析，Web/PC/手机的搜索页不加载词库。
+ * 手动 import 后挂真实组件（不用 defineAsyncComponent 包装），
+ * 这样模板 ref 拿到的是键盘实例，focusFirst() 才能首开就落到 A 键。
+ */
+const TvSearchKeyboard = shallowRef<any>(null)
+let tvKeyboardLoad: Promise<void> | null = null
+function loadTvKeyboard(): Promise<void> {
+  if (TvSearchKeyboard.value) return Promise.resolve()
+  if (!tvKeyboardLoad) {
+    tvKeyboardLoad = import('@/components/common/TvSearchKeyboard.vue')
+      .then((mod) => {
+        TvSearchKeyboard.value = mod.default
+      })
+      .catch((err) => {
+        tvKeyboardLoad = null
+        throw err
+      })
+  }
+  return tvKeyboardLoad
+}
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
 useReturnRestore('search')
@@ -217,7 +239,8 @@ const inputEl = ref<HTMLInputElement | null>(null)
  * 复用播放页返回键的方向判据（不跟 pointerSeen，避免旋转后状态粘住）：
  * TV 横屏返回键隐藏 → 显示内置键盘入口；TV 竖屏和其他端保持系统输入法。
  */
-const tvKeyboardRef = ref<InstanceType<typeof TvSearchKeyboard> | null>(null)
+type TvKeyboardHandle = { focusFirst: () => void }
+const tvKeyboardRef = ref<TvKeyboardHandle | null>(null)
 const tvKeyboardTrigger = ref<HTMLButtonElement | null>(null)
 /** 搜索框外壳（form + 悬浮联想层）：TV 内置键盘打开时用来把联想框对齐到搜索栏下方 */
 const searchShellEl = ref<HTMLElement | null>(null)
@@ -1387,17 +1410,18 @@ function focusTvKeyboardTriggerStable(): void {
 }
 
 /** 仅 TV 横屏可打开内置键盘弹框；其他端/竖屏 TV 一律忽略 */
-function openTvKeyboard(): void {
+async function openTvKeyboard(): Promise<void> {
   if (!tvLandscape.value) return
   if (remoteOpen.value) closeRemoteInput()
   tvKeyboardCursor.value = keyword.value.length
+  await loadTvKeyboard()
+  if (!tvLandscape.value) return
   tvKeyboardOpen.value = true
-  void nextTick(() => {
-    updateTvSuggestRect()
-    bindTvSheetResizeObserver()
-    tvKeyboardRef.value?.focusFirst()
-    syncTvInputMirrorScroll()
-  })
+  await nextTick()
+  updateTvSuggestRect()
+  bindTvSheetResizeObserver()
+  tvKeyboardRef.value?.focusFirst()
+  syncTvInputMirrorScroll()
 }
 
 /** 关闭内置键盘弹框；默认把焦点还回「内置键盘」按钮，避免焦点悬空 */
@@ -2228,7 +2252,8 @@ onBeforeUnmount(() => {
         />
       </div>
       <div ref="tvKeyboardSheetEl" class="tv-keyboard-sheet">
-        <TvSearchKeyboard
+        <component
+          :is="TvSearchKeyboard"
           ref="tvKeyboardRef"
           v-model="keyword"
           :speech-available="speechAvailable"
