@@ -1965,6 +1965,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 供 TvBridge 的手机遥控「返回」调用，与实体返回键走同一层级 */
+    void performRemoteBack() {
+        onBackPressed();
+    }
+
     @Override
     public void onBackPressed() {
         // O12：内嵌原生层在前时，返回键只收起它，回网页继续（不退出应用）

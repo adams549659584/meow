@@ -1081,35 +1081,65 @@ public class TvBridge {
     }
 
     /**
-     * 启动搜索页「手机扫码输入」服务，返回手机要打开的地址（未连 WiFi/启动失败为空串）。
+     * 启动搜索页「手机输入与遥控」服务，返回手机要打开的地址（未连 WiFi/启动失败为空串）。
      *
-     * <p>手机提交后通过 {@code window.__meowTvRemoteInput(text)} 回推页面，
-     * 由搜索页把关键词填进输入框并直接发起搜索。服务只在扫码弹层打开时运行。
+     * <p>手机提交后分别通过 {@code window.__meowTvRemoteInput / __meowTvRemotePush /
+     * __meowTvRemoteCommand} 回推页面（全局处理器在 main.ts 安装，离开搜索页也能遥控）。
+     * 服务一旦启动就在 Activity 存活期间保持运行（与 Fongmi 的 Server 同策略），
+     * 只在 {@link #shutdown()} 时停止。
      */
     @JavascriptInterface
     public String remoteInputStart() {
         if (!trustedOrigin()) return "";
-        RemoteInputServer.OnInput cb = text -> {
-            final String value = text == null ? "" : text;
-            activity.runOnUiThread(() -> {
-                try {
-                    android.webkit.WebView w = webView;
-                    if (w == null) return;
-                    String js = "(function(){var f=window.__meowTvRemoteInput;"
-                            + "if(typeof f==='function')f(" + JSONObject.quote(value) + ");})()";
-                    w.evaluateJavascript(js, null);
-                } catch (Throwable ignored) {
-                }
-            });
+        RemoteInputServer.Callback cb = new RemoteInputServer.Callback() {
+            @Override
+            public void onSearch(String text) {
+                dispatchRemoteJs("__meowTvRemoteInput", text == null ? "" : text);
+            }
+
+            @Override
+            public void onPush(String url) {
+                dispatchRemoteJs("__meowTvRemotePush", url == null ? "" : url);
+            }
+
+            @Override
+            public void onRemote(String action) {
+                final String cmd = action == null ? "" : action;
+                // 原生播放页在前台时直接控制它（后台 WebView 不应吃掉返回/播放键）
+                if (NativePlayerActivity.handleRemoteCommand(cmd)) return;
+                dispatchRemoteJs("__meowTvRemoteCommand", cmd);
+            }
         };
         return RemoteInputServer.start(cb);
     }
 
-    /** 关闭搜索页「手机扫码输入」服务（弹层关闭/离开搜索页）。 */
+    private void dispatchRemoteJs(String fn, String value) {
+        activity.runOnUiThread(() -> {
+            try {
+                android.webkit.WebView w = webView;
+                if (w == null) return;
+                String js = "(function(){var f=window." + fn + ";"
+                        + "if(typeof f==='function')f(" + JSONObject.quote(value) + ");})()";
+                w.evaluateJavascript(js, null);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    /** 关闭手机输入与遥控服务（Activity 销毁时调用）。 */
     @JavascriptInterface
     public void remoteInputStop() {
         if (!trustedOrigin()) return;
         RemoteInputServer.stop();
+    }
+
+    /** 手机遥控「返回」：走 MainActivity.onBackPressed，复用页面/播放器返回层级 */
+    @JavascriptInterface
+    public void remoteBack() {
+        if (!trustedOrigin()) return;
+        activity.runOnUiThread(() -> {
+            if (activity instanceof MainActivity) ((MainActivity) activity).performRemoteBack();
+        });
     }
 
     /** 搜索页手机扫码输入的令牌（供弹层展示手输）。 */

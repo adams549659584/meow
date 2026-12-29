@@ -2453,6 +2453,10 @@ public class ApiServer {
                 handleNet(ex);
                 return;
             }
+            if ("/api/search/suggest".equals(path)) {
+                handleSearchSuggest(ex);
+                return;
+            }
             if ("/api/search".equals(path)) {
                 String body = read(ex.getRequestBody());
                 /*
@@ -25944,6 +25948,85 @@ public class ApiServer {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /** 搜索联想的短缓存：key 是小写关键词，value = [JSONArray list, Long at]。 */
+    private static final Map<String, Object[]> SEARCH_SUGGEST_CACHE = new ConcurrentHashMap<>();
+    private static final long SEARCH_SUGGEST_TTL_MS = 5 * 60 * 1000L;
+
+    /**
+     * GET /api/search/suggest?wd=xxx —— 通用在线搜索联想（对齐 Fongmi 的搜索建议）。
+     *
+     * <p>Fongmi 直接请求爱奇艺 suggest；WebView 在电视上跨源会被拦，所以由后端代一次。
+     * 超时必须短（输入时实时触发，不能拖慢搜索框），失败返回空数组由前端静默忽略；
+     * 同一关键词缓存 5 分钟，避免遥控器连续输入打爆上游。
+     */
+    private static void handleSearchSuggest(HttpExchange ex) throws Exception {
+        Map<String, String> q = query(ex);
+        String wd = q.getOrDefault("wd", q.getOrDefault("key", "")).trim();
+        if (wd.isEmpty()) {
+            sendJson(ex, 200, "{\"ok\":true,\"list\":[]}");
+            return;
+        }
+        if (wd.length() > 64) wd = wd.substring(0, 64);
+        String cacheKey = wd.toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+        Object[] hit = SEARCH_SUGGEST_CACHE.get(cacheKey);
+        if (hit != null && now - (Long) hit[1] < SEARCH_SUGGEST_TTL_MS) {
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("list", hit[0]);
+            out.put("cached", true);
+            sendJson(ex, 200, out.toString());
+            return;
+        }
+        JSONArray list = new JSONArray();
+        boolean ok = false;
+        HttpURLConnection c = null;
+        try {
+            String url = "https://suggest.video.iqiyi.com/?if=mobile&key="
+                    + URLEncoder.encode(wd, "UTF-8");
+            c = (HttpURLConnection) core.Outbound.open(new URL(url));
+            c.setConnectTimeout(1200);
+            c.setReadTimeout(1800);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 12; Mobile) AppleWebKit/537.36 "
+                            + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+            c.setRequestProperty("Referer", "https://www.iqiyi.com/");
+            if (c.getResponseCode() == 200) {
+                String text;
+                try (InputStream in = c.getInputStream()) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                    text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                }
+                JSONObject obj = new JSONObject(text);
+                JSONArray data = obj.optJSONArray("data");
+                java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+                if (data != null) {
+                    for (int i = 0; i < data.length() && list.length() < 10; i++) {
+                        JSONObject item = data.optJSONObject(i);
+                        if (item == null) continue;
+                        String name = item.optString("name", "").trim();
+                        if (name.isEmpty() || !seen.add(name)) continue;
+                        list.put(name);
+                    }
+                }
+                ok = true;
+                if (SEARCH_SUGGEST_CACHE.size() > 300) SEARCH_SUGGEST_CACHE.clear();
+                SEARCH_SUGGEST_CACHE.put(cacheKey, new Object[]{list, now});
+            }
+        } catch (Throwable ignored) {
+            // 上游超时/断网：返回空列表，前端只当没有联想
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", ok);
+        out.put("list", list);
+        sendJson(ex, 200, out.toString());
+    }
 
     private static Map<String, String> query(HttpExchange ex) throws IOException {
         Map<String, String> q = new HashMap<>();

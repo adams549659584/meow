@@ -69,6 +69,8 @@ interface MeowTvBridge {
   remoteInputStart?(): string
   remoteInputStop?(): void
   remoteInputToken?(): string
+  /** 手机遥控返回（走原生 onBackPressed 的完整返回层级） */
+  remoteBack?(): void
   /** 系统语音识别是否可用（无接收端时 false，搜索键盘不显示麦克风按钮） */
   speechAvailable?(): boolean
   startSpeech?(): boolean
@@ -534,6 +536,18 @@ export function tvRemoteInputToken(): string {
     return typeof t === 'string' ? t : ''
   } catch {
     return ''
+  }
+}
+
+/** 手机遥控返回（没有原生桥时返回 false，由调用方回退 history.back） */
+export function tvRemoteBack(): boolean {
+  try {
+    const b = (window as unknown as { meowTv?: MeowTvBridge }).meowTv
+    if (!b || typeof b.remoteBack !== 'function') return false
+    b.remoteBack()
+    return true
+  } catch {
+    return false
   }
 }
 

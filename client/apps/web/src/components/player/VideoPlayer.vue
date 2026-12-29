@@ -4357,6 +4357,14 @@ function goBackFromPlayer() {
   router.back()
 }
 
+/** 手机遥控页的播放/暂停与快进快退（由 main.ts 的全局处理器派发） */
+function onRemoteMedia(ev: Event): void {
+  const cmd = String((ev as CustomEvent<string>).detail || '')
+  if (cmd === 'play_pause') toggle()
+  else if (cmd === 'seek_back') seekBy(-10)
+  else if (cmd === 'seek_forward') seekBy(10)
+}
+
 function toggle() {
   if (iosNative) {
     // 端内原生渲染：状态以原生推送为准，别用本地 playing 反推
@@ -10378,6 +10386,7 @@ onMounted(() => {
     failPlay(failure.userMessage, failure.kind, failure)
   })
   window.addEventListener('keydown', onKey)
+  window.addEventListener('meow-remote-media', onRemoteMedia)
   ;(window as unknown as { __meowTvDownFocused?: (() => boolean) | null }).__meowTvDownFocused =
     onTvDownFocused
   // TV 壳把遥控器方向键全拦下来交给 tv-nav 做焦点移动，播放器就再也收不到
@@ -10853,6 +10862,7 @@ onBeforeUnmount(() => {
   dmUpgradeTimers = []
   window.removeEventListener('pointerdown', notePointer, { capture: true } as EventListenerOptions)
   window.removeEventListener('pointermove', notePointer, { capture: true } as EventListenerOptions)
+  window.removeEventListener('meow-remote-media', onRemoteMedia)
 })
 
 function onPageHide() {

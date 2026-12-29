@@ -30,23 +30,45 @@ const emit = defineEmits<{
   (e: 'system'): void
   (e: 'remote'): void
   (e: 'speech'): void
+  (e: 'site'): void
 }>()
 
 const text = ref(props.modelValue || '')
 const comp = ref('')
 const numMode = ref(false)
 const zhuyinMode = ref(false)
+/** 9 键 / 26 键布局（两者都支持拼音和英文） */
+const layoutMode = ref<'26' | '9'>('26')
+/** 语言模式：拼音（走候选字） / 英文（直接写入已提交文本） */
+const inputLang = ref<'pinyin' | 'english'>('pinyin')
+/** 9 键当前展开的字母组（如 abc），选完字母后收起 */
+const t9Group = ref('')
 const zhuyinBuf = ref('')
 const lastKeyId = ref('q')
 /** 光标落在已提交文本里的位置（0..text.length）；拼音缓冲始终插入在光标处 */
 const cursor = ref(text.value.length)
 const keyEls = new Map<string, HTMLButtonElement>()
+const pickerEls = new Map<string, HTMLButtonElement>()
 
 type KeyDef = {
   id: string
   label: string
-  act: 'char' | 'sep' | 'back' | 'space' | 'clear' | 'toggle' | 'confirm' | 'close' | 'system'
+  act:
+    | 'char'
+    | 'digit'
+    | 't9group'
+    | 'sep'
+    | 'back'
+    | 'space'
+    | 'clear'
+    | 'toggle'
+    | 'confirm'
+    | 'close'
+    | 'system'
   char?: string
+  /** 9 键按键上的字母分组（显示在数字下方） */
+  sub?: string
+  group?: string
 }
 
 function charKeys(s: string): KeyDef[] {
@@ -62,36 +84,79 @@ const letterRows: KeyDef[][] = [
   [
     ...charKeys('zxcvbnm'),
     { id: 'sep', label: "分词 '", act: 'sep' },
-    { id: 'toggle', label: '123', act: 'toggle' },
+    { id: 'toggle', label: '符号', act: 'toggle' },
   ],
 ]
 
-const symbolRows: KeyDef[][] = [
-  charKeys('1234567890'),
+/** 数字与字母同屏（对齐 Fongmi）：不需要先切 123 页 */
+const digitKeys: KeyDef[] = '1234567890'.split('').map((c) => ({
+  id: 'd' + c,
+  label: c,
+  act: 'digit',
+  char: c,
+}))
+
+function digitKey(id: string, digit: string): KeyDef {
+  return { id, label: digit, act: 'digit', char: digit }
+}
+
+function t9Key(id: string, digit: string, letters: string): KeyDef {
+  return { id, label: digit, sub: letters, act: 't9group', group: letters }
+}
+
+/** 传统九宫格：2-9 各自带字母组，按 OK 展开字母选择，拼音/英文共用 */
+const t9Rows: KeyDef[][] = [
+  [digitKey('t1', '1'), t9Key('t2', '2', 'abc'), t9Key('t3', '3', 'def')],
+  [t9Key('t4', '4', 'ghi'), t9Key('t5', '5', 'jkl'), t9Key('t6', '6', 'mno')],
+  [t9Key('t7', '7', 'pqrs'), t9Key('t8', '8', 'tuv'), t9Key('t9', '9', 'wxyz')],
   [
-    ...charKeys('-_:;,.?!/'),
-    { id: 'back', label: '⌫', act: 'back' },
-  ],
-  [
-    ...charKeys('@#%&*()[]'),
-    { id: 'toggle', label: 'ABC', act: 'toggle' },
+    { id: 't_sym', label: '符号', act: 'toggle' },
+    digitKey('t0', '0'),
+    { id: 't_back', label: '⌫', act: 'back' },
   ],
 ]
+
+const symbolRows = computed<KeyDef[][]>(() => {
+  const back = layoutMode.value === '9' ? '返回' : 'ABC'
+  return [
+    charKeys('1234567890'),
+    [
+      ...charKeys('-_:;,.?!/'),
+      { id: 'back', label: '⌫', act: 'back' },
+    ],
+    [...charKeys('@#%&*()[]'), { id: 'toggle', label: back, act: 'toggle' }],
+  ]
+})
 
 const zhuyinRows = computed<KeyDef[][]>(() => {
   const rs = ZHUYIN_ROWS.map((s) => charKeys(s))
   rs[rs.length - 1].push({ id: 'back', label: '⌫', act: 'back' })
   return rs
 })
-const rows = computed(() => (zhuyinMode.value ? zhuyinRows.value : numMode.value ? symbolRows : letterRows))
+const rows = computed(() =>
+  zhuyinMode.value
+    ? zhuyinRows.value
+    : numMode.value
+      ? symbolRows.value
+      : layoutMode.value === '9'
+        ? t9Rows
+        : letterRows,
+)
 const zhuyinPinyin = computed(() => (zhuyinMode.value ? zhuyinToPinyin(zhuyinBuf.value) : ''))
 const candidates = computed(() =>
-  zhuyinMode.value ? getPinyinCandidates(zhuyinPinyin.value) : getPinyinCandidates(comp.value),
+  zhuyinMode.value
+    ? getPinyinCandidates(zhuyinPinyin.value)
+    : inputLang.value === 'english'
+      ? []
+      : getPinyinCandidates(comp.value),
 )
 const compDisplay = computed(() => formatPinyinBuffer(comp.value))
 const composing = computed(() => !!comp.value || (zhuyinMode.value && !!zhuyinBuf.value))
 const beforeText = computed(() => text.value.slice(0, cursor.value))
 const afterText = computed(() => text.value.slice(cursor.value))
+const langLabel = computed(() =>
+  zhuyinMode.value ? '注音' : inputLang.value === 'english' ? '英文' : '拼音',
+)
 
 function tvFocus(el: HTMLElement | undefined) {
   if (!el) return
@@ -114,8 +179,22 @@ function setKeyRef(id: string, el: unknown) {
   else keyEls.delete(id)
 }
 
+function setPickerRef(ch: string, el: unknown) {
+  if (el instanceof HTMLButtonElement) pickerEls.set(ch, el)
+  else pickerEls.delete(ch)
+}
+
+function firstKeyId(): string {
+  if (zhuyinMode.value) return ZHUYIN_ROWS[0][0]
+  if (numMode.value) return symbolRows.value[0][0].id
+  if (layoutMode.value === '9') return 't2'
+  return 'q'
+}
+
 function focusFirst() {
-  tvFocus(keyEls.get('q') || keyEls.get(ZHUYIN_ROWS[0][0]) || keyEls.get('ㄅ'))
+  const id = firstKeyId()
+  lastKeyId.value = id
+  tvFocus(keyEls.get(id))
 }
 
 function syncText() {
@@ -142,7 +221,24 @@ function pick(ch: string) {
     comp.value = r.rest
     insertAtCursor(r.char)
   }
-  nextTick(() => tvFocus(keyEls.get(lastKeyId.value) || keyEls.get('q') || keyEls.get(ZHUYIN_ROWS[0][0])))
+  nextTick(() => tvFocus(keyEls.get(lastKeyId.value) || keyEls.get(firstKeyId())))
+}
+
+/** 把尚未选字的拼音/注音缓冲按字面落盘（切换布局/语言时避免吞掉已输入内容） */
+function flushComposition() {
+  let raw = ''
+  if (zhuyinMode.value && zhuyinBuf.value) raw = zhuyinToPinyin(zhuyinBuf.value) || ''
+  else if (!zhuyinMode.value && comp.value) raw = comp.value.replace(/'/g, '')
+  comp.value = ''
+  zhuyinBuf.value = ''
+  t9Group.value = ''
+  if (raw) insertAtCursor(raw)
+}
+
+function appendChar(ch: string) {
+  if (zhuyinMode.value) zhuyinBuf.value += ch
+  else if (inputLang.value === 'english') insertAtCursor(ch)
+  else comp.value += ch
 }
 
 function backspace() {
@@ -167,6 +263,7 @@ function clearAll() {
   text.value = ''
   comp.value = ''
   zhuyinBuf.value = ''
+  t9Group.value = ''
   cursor.value = 0
   if (had) syncText()
 }
@@ -179,23 +276,94 @@ function moveCursor(dir: -1 | 1) {
 }
 
 function toggleZhuyin() {
+  flushComposition()
   zhuyinMode.value = !zhuyinMode.value
   comp.value = ''
   zhuyinBuf.value = ''
   numMode.value = false
+  t9Group.value = ''
+  if (zhuyinMode.value) {
+    layoutMode.value = '26'
+    inputLang.value = 'pinyin'
+  }
   nextTick(focusFirst)
 }
 
+/** 9 键 / 26 键切换：两种布局都支持拼音与英文 */
+function toggleLayout() {
+  flushComposition()
+  layoutMode.value = layoutMode.value === '26' ? '9' : '26'
+  zhuyinMode.value = false
+  zhuyinBuf.value = ''
+  numMode.value = false
+  t9Group.value = ''
+  nextTick(focusFirst)
+}
+
+/** 拼音 / 英文切换：英文直接写入文本，不弹候选字 */
+function toggleLanguage() {
+  flushComposition()
+  const next = !zhuyinMode.value && inputLang.value === 'english' ? 'pinyin' : 'english'
+  zhuyinMode.value = false
+  zhuyinBuf.value = ''
+  inputLang.value = next
+  numMode.value = false
+  t9Group.value = ''
+}
+
+/** 9 键：按 OK 展开该键的字母组，焦点移到第一个字母；选完字母回到原按键 */
+function openT9Group(k: KeyDef) {
+  lastKeyId.value = k.id
+  t9Group.value = k.group || ''
+  nextTick(() => {
+    const first = t9Group.value.charAt(0)
+    tvFocus(pickerEls.get(first) || keyEls.get(k.id))
+  })
+}
+
+function pickT9Letter(ch: string) {
+  appendChar(ch)
+  t9Group.value = ''
+  nextTick(() => tvFocus(keyEls.get(lastKeyId.value) || keyEls.get(firstKeyId())))
+}
+
+/** 数字直接写进已提交文本（拼音/注音缓冲若还在，先按字面落盘再拼数字） */
+function pressDigit(ch: string) {
+  t9Group.value = ''
+  const p = cursor.value
+  let raw = ''
+  if (zhuyinMode.value && zhuyinBuf.value) {
+    raw = zhuyinToPinyin(zhuyinBuf.value) || ''
+    zhuyinBuf.value = ''
+  } else if (comp.value) {
+    raw = comp.value.replace(/'/g, '')
+    comp.value = ''
+  }
+  text.value = text.value.slice(0, p) + raw + ch + text.value.slice(p)
+  cursor.value = p + raw.length + 1
+  syncText()
+}
+
 function pressKey(k: KeyDef) {
+  if (k.act === 't9group') {
+    openT9Group(k)
+    return
+  }
+  t9Group.value = ''
+  if (k.act === 'digit' && k.char) {
+    pressDigit(k.char)
+    return
+  }
   if (k.act === 'char' && k.char) {
     lastKeyId.value = k.id
-    if (zhuyinMode.value) zhuyinBuf.value += k.char
-    else comp.value += k.char
+    appendChar(k.char)
     return
   }
   if (k.act === 'sep') {
     lastKeyId.value = k.id
-    if (!zhuyinMode.value && comp.value && !comp.value.endsWith("'")) comp.value += "'"
+    if (!zhuyinMode.value && inputLang.value !== 'english' && comp.value && !comp.value.endsWith("'")) {
+      comp.value += "'"
+    }
     return
   }
   if (k.act === 'back') {
@@ -213,6 +381,10 @@ function pressKey(k: KeyDef) {
       if (!zhuyinBuf.value) insertAtCursor(' ')
       return
     }
+    if (inputLang.value === 'english') {
+      insertAtCursor(' ')
+      return
+    }
     // 没候选（英文/符号）时空格把缓冲按字面提交再补空格，避免缓冲一直悬着
     const raw = comp.value.replace(/'/g, '')
     comp.value = ''
@@ -225,6 +397,8 @@ function pressKey(k: KeyDef) {
   }
   if (k.act === 'toggle') {
     numMode.value = !numMode.value
+    t9Group.value = ''
+    nextTick(focusFirst)
     return
   }
   if (k.act === 'confirm') {
@@ -242,9 +416,12 @@ function finish() {
   // 未选候选的拼音按字面拼进关键词（英文名/数字检索仍可用；中文需先选候选字）
   const raw = zhuyinMode.value
     ? zhuyinToPinyin(zhuyinBuf.value) || ''
-    : comp.value.replace(/'/g, '')
+    : inputLang.value === 'english'
+      ? ''
+      : comp.value.replace(/'/g, '')
   comp.value = ''
   zhuyinBuf.value = ''
+  t9Group.value = ''
   const p = cursor.value
   const merged = text.value.slice(0, p) + raw + text.value.slice(p)
   const out = merged.trim()
@@ -263,6 +440,7 @@ watch(
       text.value = next
       comp.value = ''
       zhuyinBuf.value = ''
+      t9Group.value = ''
       cursor.value = next.length
     }
   },
@@ -273,7 +451,7 @@ defineExpose({ focusFirst })
 
 <template>
   <div
-    class="tv-search-keyboard mx-auto mt-3 w-full max-w-4xl rounded-2xl border border-line bg-card/95 p-3 text-ink shadow-sm"
+    class="tv-search-keyboard w-full rounded-2xl border border-line bg-card/95 p-3 text-ink shadow-sm"
     role="group"
     aria-label="搜索键盘"
   >
@@ -293,7 +471,7 @@ defineExpose({ focusFirst })
           <span class="text-ink-2">{{ beforeText }}<span class="tvkb-caret">|</span>{{ afterText }}</span>
         </template>
         <span v-else class="text-[12px] text-ink-3">
-          {{ zhuyinMode ? '按注音符号输入，候选字出现后选字' : '遥控器方向键选字母，OK 输入；选字后自动填入搜索框' }}
+          {{ layoutMode === '9' ? '9键' : '26键' }} · {{ langLabel }} · 遥控器方向键选键，OK 输入
         </span>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
@@ -314,6 +492,34 @@ defineExpose({ focusFirst })
           @click="moveCursor(1)"
         >
           →
+        </button>
+        <button
+          type="button"
+          class="tvkb-tool tvkb-tool-wide"
+          aria-label="切换九键和二十六键"
+          :title="layoutMode === '9' ? '切换到 26 键' : '切换到 9 键'"
+          @click="toggleLayout"
+        >
+          {{ layoutMode === '9' ? '26键' : '9键' }}
+        </button>
+        <button
+          type="button"
+          class="tvkb-tool tvkb-tool-wide"
+          aria-label="切换拼音和英文"
+          :title="inputLang === 'english' && !zhuyinMode ? '切换到拼音' : '切换到英文'"
+          @click="toggleLanguage"
+        >
+          {{ zhuyinMode ? '英文' : inputLang === 'english' ? '拼音' : '英文' }}
+        </button>
+        <button
+          type="button"
+          data-site-trigger
+          class="tvkb-tool tvkb-tool-wide"
+          aria-label="切换站点"
+          title="切换站点"
+          @click="emit('site')"
+        >
+          站点
         </button>
         <button
           type="button"
@@ -367,8 +573,30 @@ defineExpose({ focusFirst })
             : '继续输入拼音字母，出现候选字后按 ↑ 选择'
           : zhuyinMode
             ? '按注音符号输入（ㄅㄆㄇ…），支持离线候选字'
-            : '直接按字母键输入英文或拼音'
+            : inputLang === 'english'
+              ? '直接输入英文，空格分词'
+              : layoutMode === '9'
+                ? '九宫格：按 OK 展开字母组，选字母拼拼音'
+                : '直接按字母键输入拼音，候选字出现后选字'
       }}
+    </div>
+
+    <!-- 9 键字母选择：按 OK 展开当前数字键上的字母组，方向键选字母 -->
+    <div
+      v-if="layoutMode === '9' && !numMode && !zhuyinMode && t9Group"
+      class="tvkb-t9pick mt-2 flex items-center gap-2 rounded-xl border border-line bg-panel/60 px-2 py-1.5"
+    >
+      <span class="shrink-0 text-[12px] text-ink-3">选择字母</span>
+      <button
+        v-for="c in t9Group.split('')"
+        :key="c"
+        :ref="(el) => setPickerRef(c, el)"
+        type="button"
+        class="tvkb-t9-letter h-[36px] w-[44px] shrink-0 rounded-lg border border-line bg-panel text-[18px] font-medium text-ink hover:border-accent/60"
+        @click="pickT9Letter(c)"
+      >
+        {{ c }}
+      </button>
     </div>
 
     <!-- 键盘 -->
@@ -379,9 +607,29 @@ defineExpose({ focusFirst })
           :key="k.id"
           :ref="(el) => setKeyRef(k.id, el)"
           type="button"
-          class="tvkb-key h-[40px] min-w-0 flex-1 rounded-lg border border-line bg-panel px-1 text-[17px] font-medium text-ink hover:border-accent/60"
-          :class="{ 'tvkb-key-wide': k.act === 'back' }"
-          :data-tv-first="k.id === 'q' ? true : undefined"
+          class="tvkb-key min-w-0 flex-1 rounded-lg border border-line bg-panel px-1 text-[17px] font-medium text-ink hover:border-accent/60"
+          :class="{
+            'h-[40px]': !k.sub,
+            'h-[46px] tvkb-t9-key': !!k.sub,
+            'tvkb-key-wide': k.act === 'back',
+          }"
+          :data-tv-first="k.id === firstKeyId() ? true : undefined"
+          @click="pressKey(k)"
+        >
+          <template v-if="k.sub">
+            <span class="tvkb-t9-digit">{{ k.label }}</span>
+            <span class="tvkb-t9-sub">{{ k.sub }}</span>
+          </template>
+          <template v-else>{{ k.label }}</template>
+        </button>
+      </div>
+      <div v-if="!numMode && layoutMode === '26'" class="tvkb-row tvkb-digit-row flex">
+        <button
+          v-for="k in digitKeys"
+          :key="k.id"
+          :ref="(el) => setKeyRef(k.id, el)"
+          type="button"
+          class="tvkb-key tvkb-digit h-[32px] min-w-0 flex-1 rounded-lg border border-line bg-panel px-1 text-[15px] font-medium text-ink hover:border-accent/60"
           @click="pressKey(k)"
         >
           {{ k.label }}
@@ -469,8 +717,34 @@ defineExpose({ focusFirst })
 .tvkb-key + .tvkb-key {
   margin-left: 6px;
 }
+.tvkb-digit-row {
+  margin-top: 6px;
+}
 .tvkb-key-wide {
   flex: 1.35 1 0%;
+}
+.tvkb-t9-key {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.05;
+}
+.tvkb-t9-digit {
+  font-size: 15px;
+  font-weight: 600;
+}
+.tvkb-t9-sub {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--color-ink-3, #7a8095);
+  letter-spacing: 0.04em;
+}
+.tvkb-t9pick {
+  min-height: 44px;
+}
+.tvkb-t9-letter + .tvkb-t9-letter {
+  margin-left: 0;
 }
 .tvkb-space {
   flex: 2.4 1 0%;

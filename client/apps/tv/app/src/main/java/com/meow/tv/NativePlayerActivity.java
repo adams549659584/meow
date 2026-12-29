@@ -720,6 +720,62 @@ public class NativePlayerActivity extends Activity {
         return true;
     }
 
+    /**
+     * 手机遥控页命令：原生播放页在前台时由这里直接吃下（WebView 在后台被暂停，
+     * 不能只靠页面 keydown；返回也必须退出原生播放页本身）。
+     */
+    static boolean handleRemoteCommand(String action) {
+        NativePlayerActivity a = ACTIVE.get();
+        if (a == null || a.isFinishing()) return false;
+        String cmd = action == null ? "" : action;
+        switch (cmd) {
+            case "back":
+                a.ui.post(a::finish);
+                return true;
+            case "play_pause":
+                a.ui.post(() -> {
+                    if (a.player != null) a.player.setPlayWhenReady(!a.player.getPlayWhenReady());
+                });
+                return true;
+            case "seek_back":
+                a.ui.post(() -> {
+                    if (a.player != null) {
+                        a.player.seekTo(Math.max(0, a.player.getCurrentPosition() - 10_000));
+                    }
+                });
+                return true;
+            case "seek_forward":
+                a.ui.post(() -> {
+                    if (a.player != null) {
+                        a.player.seekTo(a.player.getCurrentPosition() + 10_000);
+                    }
+                });
+                return true;
+            case "enter":
+                a.ui.post(() -> {
+                    a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER));
+                    a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER));
+                });
+                return true;
+            case "up":
+            case "down":
+            case "left":
+            case "right": {
+                final int code = "up".equals(cmd) ? KeyEvent.KEYCODE_DPAD_UP
+                        : "down".equals(cmd) ? KeyEvent.KEYCODE_DPAD_DOWN
+                        : "left".equals(cmd) ? KeyEvent.KEYCODE_DPAD_LEFT
+                        : KeyEvent.KEYCODE_DPAD_RIGHT;
+                a.ui.post(() -> {
+                    a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                    a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+                });
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
     /** 供桥接层打开播放页；失败返回 false（调用方退回 WebView 播放）。 */
     static boolean open(Activity from, String url, String title, String headers, long posMs) {
         return open(from, url, title, headers, posMs, null);
