@@ -8907,7 +8907,7 @@ onBeforeUnmount(() => {
           -->
           <button
             type="button"
-            class="flex shrink-0 items-center gap-1 rounded-full bg-field px-2.5 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            class="flex shrink-0 items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2.5 py-1.5 text-xs font-medium text-accent transition hover:border-accent/60 hover:bg-accent/15"
             title="帮助与指南"
             aria-label="帮助与指南"
             @click="openHelp()"
