@@ -103,8 +103,10 @@ describe('全屏播放 / 直播页强制暗色', () => {
     expect(document.documentElement.dataset.mode).toBe('light')
   })
 
-  it('App.vue 按路由（play / live）切换强制暗色', () => {
+  it('App.vue 按路由（play / live / shortPlay）切换强制暗色', () => {
     const app = readFileSync(resolve(root, 'App.vue'), 'utf8')
-    expect(app).toMatch(/watch\(\s*\[isPlay, isLive\][\s\S]{0,200}setForceDark\(p \|\| l\)/)
+    expect(app).toMatch(
+      /watch\(\s*\[isPlay, isLive, isShortPlay\][\s\S]{0,200}setForceDark\(p \|\| l \|\| s\)/,
+    )
   })
 })

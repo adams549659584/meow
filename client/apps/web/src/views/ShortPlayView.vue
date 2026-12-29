@@ -13,6 +13,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchCategory, fetchDetail, fetchHome, parsePlayLines, proxyImage } from '@/api'
 import type { HomeClass, VodItem } from '@/api/types'
 import { formOf } from '@/compat/deviceProfile'
+import { isDesktopShell } from '@/compat/shell'
 import { getLinePref } from '@/stores/linePref'
 import { sortLinesByHealth } from '@/stores/lineHealth'
 import { pickVodName } from '@/utils/introText'
@@ -20,6 +21,7 @@ import { pickVodName } from '@/utils/introText'
 const route = useRoute()
 const router = useRouter()
 const site = String(route.params.site || '')
+const desktopShell = isDesktopShell()
 
 const classes = ref<HomeClass[]>([])
 const activeTid = ref('')
@@ -167,17 +169,21 @@ onMounted(() => {
 
 <template>
   <div class="fixed inset-0 z-50 flex flex-col bg-black text-white">
-    <div class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent px-4 pb-8 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
+    <div
+      class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/80 to-transparent pb-8 pt-[calc(env(safe-area-inset-top)+0.75rem)]"
+      :class="desktopShell ? 'pl-28 pr-4' : 'px-4'"
+    >
       <button
-        class="pointer-events-auto grid h-9 w-9 place-items-center rounded-full bg-black/50 text-white backdrop-blur"
-        aria-label="返回"
+        class="pointer-events-auto flex h-9 shrink-0 items-center gap-1 rounded-full bg-black/50 px-3 text-sm text-white backdrop-blur"
+        aria-label="退出沉浸刷剧"
         @click="router.back()"
       >
-        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="m15 18-6-6 6-6" />
         </svg>
+        退出
       </button>
-      <div class="pointer-events-auto flex max-w-[60%] gap-1.5 overflow-x-auto no-scrollbar">
+      <div class="pointer-events-auto flex min-w-0 max-w-[60%] gap-1.5 overflow-x-auto no-scrollbar">
         <button
           v-for="c in classes.slice(0, 8)"
           :key="c.type_id"

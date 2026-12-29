@@ -166,18 +166,31 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(tokens).toContain('--tabbar-clear: calc(4.5rem + env(safe-area-inset-bottom))')
   })
 
-  it('只有播放页不显示标签栏；直播页保留（它是一级入口），内容给底栏留出 6rem', () => {
+  it('播放页和沉浸刷剧不显示标签栏；直播页保留（它是一级入口）', () => {
     expect(app).toContain('has-tabbar')
     // 2026-11-12：直播成了一级入口，藏掉底栏会让这一格永远不亮也回不去
     // 2026-11-16：投屏接收页（ext-play）也是满屏播放，一并藏底栏
     expect(app).toContain(
       "const isPlay = computed(() => route.name === 'play' || route.name === 'extPlay')",
     )
-    expect(app).toContain('const showTabBar = computed(() => !isPlay.value)')
+    expect(app).toContain("const isShortPlay = computed(() => route.name === 'shortPlay')")
+    expect(app).toContain(
+      'const showTabBar = computed(() => !isPlay.value && !isShortPlay.value)',
+    )
     expect(tokens).toContain('--tabbar-h: calc(6rem + env(safe-area-inset-bottom))')
     // 满屏画面（直播）只让开标签栏本体，不需要 6rem
     expect(tokens).toContain('--tabbar-clear')
     expect(tokens).toContain('.has-tabbar')
+  })
+
+  it('沉浸刷剧隐藏全局顶栏/底栏/AI 球，只保留页面自己的退出与分类顶栏', () => {
+    expect(app).toContain('<AppHeader v-if="!isPlay && !isLive && !isShortPlay"')
+    expect(app).toContain('desktop && (isPlay || isLive || isShortPlay)')
+    expect(app).toContain("route.name === 'shortPlay'")
+    const sp = read('views/ShortPlayView.vue')
+    expect(sp).toContain('aria-label="退出沉浸刷剧"')
+    expect(sp).toContain('router.back()')
+    expect(sp).toContain("desktopShell ? 'pl-28 pr-4' : 'px-4'")
   })
 
   it('手机上悬浮 AI 球收起（标签栏已是一级入口，避免压住最后一行）', () => {

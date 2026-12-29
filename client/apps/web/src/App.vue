@@ -784,26 +784,28 @@ onBeforeUnmount(() => {
 const isPlay = computed(() => route.name === 'play' || route.name === 'extPlay')
 /** 直播页：与播放页同构的路由级满屏页面（顶栏不渲染、底栏不显示） */
 const isLive = computed(() => route.name === 'live')
+/** 沉浸刷剧：全屏海报流，隐藏全局顶栏/底栏，保留页面自己的返回与分类顶栏 */
+const isShortPlay = computed(() => route.name === 'shortPlay')
 
 /*
- * 全屏播放 / 直播页强制暗色：底色是视频画面，浅色主题的浅面板压上去就是白斑。
- * watch 默认 pre-flush，在渲染前改 data-mode，不会闪一下浅色。
+ * 全屏播放 / 直播 / 沉浸刷剧强制暗色：底色是视频画面或全屏海报，
+ * 浅色主题的浅面板压上去就是白斑。watch 默认 pre-flush，渲染前改 data-mode。
  */
 watch(
-  [isPlay, isLive],
-  ([p, l]) => setForceDark(p || l),
+  [isPlay, isLive, isShortPlay],
+  ([p, l, s]) => setForceDark(p || l || s),
   { immediate: true },
 )
 
 /**
  * 手机底部标签栏（首页 / 直播 / AI / 设置 / 我的）。
  *
- * <p>只有播放页不显示：那是整屏点播画面，底栏会盖住进度条与控制栏。
+ * <p>播放页 / 沉浸刷剧不显示：那是整屏画面或海报流，底栏会盖住控制栏与下一张作品。
  * 直播页保留底栏 —— 它是一级入口，藏掉的话"直播"这格永远不亮，
  * 用户也回不到其它入口；直播自己的控制栏与频道面板用 --tabbar-clear 让位。
  * <p>只在 <640px 出现（组件内部 CSS 控制），桌面/电视不受影响。
  */
-const showTabBar = computed(() => !isPlay.value)
+const showTabBar = computed(() => !isPlay.value && !isShortPlay.value)
 
 /**
  * 是否有元素处于全屏（真全屏或伪全屏）。
@@ -914,9 +916,9 @@ function reloadPage() {
   location.reload()
 }
 
-/** 横幅位置：有顶栏时贴着顶栏下沿；播放/直播页没有顶栏，让开刘海。 */
+/** 横幅位置：有顶栏时贴着顶栏下沿；播放/直播/沉浸页没有全局顶栏，让开刘海。 */
 const netBannerStyle = computed(() => {
-  const fullscreen = isPlay.value || isLive.value
+  const fullscreen = isPlay.value || isLive.value || isShortPlay.value
   return {
     top: fullscreen
       ? 'calc(env(safe-area-inset-top) + 0.5rem)'
@@ -1163,10 +1165,10 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
     -->
     <!-- B4：无边框窗口的缩放热区（仅 Tauri 壳） -->
     <ResizeHandles v-if="desktop" />
-    <!-- 播放/直播页没有 AppHeader：给一个隐形拖拽条 + 悬停红黄绿 -->
-    <DesktopTopChrome v-if="desktop && (isPlay || isLive)" />
+    <!-- 播放/直播/沉浸刷剧页没有 AppHeader：给一个隐形拖拽条 + 悬停红黄绿 -->
+    <DesktopTopChrome v-if="desktop && (isPlay || isLive || isShortPlay)" />
 
-    <AppHeader v-if="!isPlay && !isLive" class="relative z-20" />
+    <AppHeader v-if="!isPlay && !isLive && !isShortPlay" class="relative z-20" />
 
     <!--
       内核网络进程被回收 / 端内网关短暂断连的恢复横幅。
@@ -1216,7 +1218,7 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
       /ai 独立页同样要隐藏：那一页自己渲染了 inline 模式的同一组件，
       不藏就会同时出现"浮层 + 页面主体"两份对话。
     -->
-    <AiPanel :hidden="inFullscreen || route.name === 'ai'" />
+    <AiPanel :hidden="inFullscreen || route.name === 'ai' || route.name === 'shortPlay'" />
 
     <!-- 菜单键上下文面板：卡片上的 hover 操作在遥控器上够不到，统一走这里 -->
     <TvActionSheet />
