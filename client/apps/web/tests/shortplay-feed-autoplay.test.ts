@@ -8,8 +8,9 @@ const read = (rel: string) => readFileSync(join(SRC, rel), 'utf8')
 describe('沉浸刷剧预览自动播放与进度传递', () => {
   it('ShortPlayView 在沉浸流里复用 VideoPlayer 预览播放与滚动弹幕', () => {
     const sp = read('views/ShortPlayView.vue')
+    const fp = read('utils/feedPreview.ts')
     expect(sp).toContain("import VideoPlayer from '@/components/player/VideoPlayer.vue'")
-    expect(sp).toContain('fetchPlay(site, line.name, ep.url)')
+    expect(sp).toContain('loadFeedPreview(site, item, { withDanmaku: true })')
     expect(sp).toContain(':danmaku-url="activePreview.danmakuUrl"')
     expect(sp).toContain(':auto-play="true"')
     expect(sp).toContain(':muted-fallback="true"')
@@ -18,12 +19,13 @@ describe('沉浸刷剧预览自动播放与进度传递', () => {
     expect(sp).toContain('@progress="onFeedProgress(itemKey(item), $event)"')
     expect(sp).toContain('@error="onPreviewError(itemKey(item))"')
     // 预览是尽力播放：需要专用解析器的线路回退海报，不复制 PlayView 的转码/换线
-    expect(sp).toContain('needsPreviewParse')
-    expect(sp).toContain("throw new Error('需要进入播放页解析')")
-    expect(sp).not.toContain('startTranscode')
-    expect(sp).not.toContain('tryTranscode')
+    expect(fp).toContain('fetchPlay(site, line.name, ep.url)')
+    expect(fp).toContain('needsPreviewParse')
+    expect(fp).toContain("throw new Error('需要进入播放页解析')")
+    expect(fp).not.toContain('startTranscode')
+    expect(fp).not.toContain('tryTranscode')
     // 原生渲染层没有 Web 视频句柄，直接回退海报
-    expect(sp).toContain("if (isIosNativeLayer()) throw new Error('原生渲染层不走预览')")
+    expect(fp).toContain("if (isIosNativeLayer()) throw new Error('原生渲染层不走预览')")
   })
 
   it('预览点击携带当前进度进入播放页，且只消费一次', () => {
