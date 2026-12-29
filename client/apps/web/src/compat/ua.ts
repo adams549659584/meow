@@ -42,6 +42,18 @@ export function isIosPhone(): boolean {
   return /iP(hone|od)\b/.test(ua())
 }
 
+/**
+ * macOS 桌面端（排除 iPhone / iPad）。
+ *
+ * 给 PC 桌面壳（tauri）按系统选择安装指南和设备文案；业务侧不要自己散读
+ * navigator.platform / UA。
+ */
+export function isMacDesktopOs(): boolean {
+  if (typeof navigator === 'undefined') return false
+  if (/Mac/i.test(navigator.platform || '')) return true
+  return /Macintosh|Mac OS X/.test(ua()) && !/iPhone|iPad|iPod/.test(ua())
+}
+
 /** Firefox（自带 ffmpeg 后端，能解 mkv） */
 export function isFirefox(): boolean {
   return /Firefox|FxiOS/.test(ua())

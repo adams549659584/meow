@@ -6,6 +6,7 @@
  * `HelpGuideDialog` 与 AI 的 `/指南` 命令共用这份表。
  */
 import type { Shell } from '@/compat/shell'
+import { isMacDesktopOs } from '@/compat/ua'
 
 export const GUIDE_BASE = 'https://upchr.github.io/meow'
 
@@ -26,6 +27,7 @@ export const GUIDE_GROUPS: GuideGroup[] = [
 
 /**
  * 各端「开始使用」放当前端安装指南 + 公共导源包；其它端的安装文档不混进来。
+ * PC 桌面壳（tauri）用 `guideInstallTopicId()` 按 Windows / macOS 分流。
  */
 export const GUIDE_SHELL_INSTALL_TOPIC: Record<Shell, string> = {
   tv: 'tv',
@@ -33,6 +35,11 @@ export const GUIDE_SHELL_INSTALL_TOPIC: Record<Shell, string> = {
   ios: 'ios',
   fpk: 'fnos',
   web: 'web-docker',
+}
+
+export function guideInstallTopicId(shell: Shell, mac = isMacDesktopOs()): string {
+  if (shell === 'tauri') return mac ? 'macos' : 'pc'
+  return GUIDE_SHELL_INSTALL_TOPIC[shell] || GUIDE_SHELL_INSTALL_TOPIC.web
 }
 
 export interface GuideTopic {
@@ -80,10 +87,18 @@ export const GUIDE_TOPICS: GuideTopic[] = [
   },
   {
     id: 'pc',
-    title: 'Windows / macOS PC',
-    desc: 'PC 端安装、本机插件、托盘与在线更新；卡住先看诊断中心。',
+    title: 'PC 桌面端',
+    desc: 'Windows 桌面端安装、本机插件、托盘与在线更新；卡住先看诊断中心。',
     path: '/guide/pc',
-    keywords: ['pc', 'windows', 'macos', 'mac', '电脑', '桌面', '托盘', 'dmg', 'exe'],
+    keywords: ['pc', 'windows', 'win', '电脑', '桌面', '托盘', 'exe', 'zip'],
+    group: 'start',
+  },
+  {
+    id: 'macos',
+    title: 'macOS 桌面端',
+    desc: 'macOS（Apple 芯片 / Intel）安装、本机插件与首次打开；卡住先看诊断中心。',
+    path: '/guide/macos',
+    keywords: ['macos', 'mac', 'apple', '苹果', 'dmg', 'arm64', 'x64'],
     group: 'start',
   },
   {
@@ -202,10 +217,15 @@ export const GUIDE_TOPICS: GuideTopic[] = [
 
 export const GUIDE_SHELL_LABEL: Record<Shell, string> = {
   tv: 'TV / 投影仪',
-  tauri: 'Windows / macOS PC',
+  tauri: 'Windows',
   ios: 'iPhone / iPad',
   fpk: '飞牛 fnOS',
   web: 'Web',
+}
+
+export function guideShellLabel(shell: Shell, mac = isMacDesktopOs()): string {
+  if (shell === 'tauri') return mac ? 'macOS' : 'Windows'
+  return GUIDE_SHELL_LABEL[shell] || 'Web'
 }
 
 /**
@@ -214,9 +234,9 @@ export const GUIDE_SHELL_LABEL: Record<Shell, string> = {
  * 不混入其它端安装文档，也不重复放「快速开始」「FAQ」。
  * 「插件」只展示本机插件；其它分类继续用主题表过滤。
  */
-export function guideTopicsForGroup(group: GuideGroupId, shell: Shell): GuideTopic[] {
+export function guideTopicsForGroup(group: GuideGroupId, shell: Shell, mac = isMacDesktopOs()): GuideTopic[] {
   if (group === 'start') {
-    const install = guideTopicById(GUIDE_SHELL_INSTALL_TOPIC[shell] || GUIDE_SHELL_INSTALL_TOPIC.web)
+    const install = guideTopicById(guideInstallTopicId(shell, mac))
     const sourcePack = guideTopicById('source-pack')
     return [install, sourcePack].filter((t): t is GuideTopic => !!t)
   }

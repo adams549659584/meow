@@ -8,6 +8,7 @@ import {
   allGuideTopics,
   findGuideTopic,
   guideGroupLabel,
+  guideShellLabel,
   guideTopicById,
   guideTopicsForGroup,
 } from '../src/help/guideTopics'
@@ -45,6 +46,8 @@ describe('指南主题表', () => {
     expect(findGuideTopic('更新')?.id).toBe('update-backup')
     expect(findGuideTopic('失败')?.id).toBe('faq')
     expect(findGuideTopic('mcp')?.id).toBe('automation')
+    expect(findGuideTopic('windows')?.id).toBe('pc')
+    expect(findGuideTopic('macos')?.id).toBe('macos')
   })
 
   it('每个主题都属于一个分类，四个分类覆盖全部主题且都有标签', () => {
@@ -63,21 +66,23 @@ describe('指南主题表', () => {
     expect(guideTopicById('storage')).toMatchObject({ group: 'maint', path: '/guide/storage' })
     expect(guideTopicById('automation')).toMatchObject({ group: 'maint', path: '/guide/automation' })
     expect(guideTopicById('faq')?.group).toBe('maint')
+    expect(guideTopicById('pc')).toMatchObject({ title: 'PC 桌面端', path: '/guide/pc' })
+    expect(guideTopicById('macos')).toMatchObject({ title: 'macOS 桌面端', path: '/guide/macos' })
   })
 
   it('全部主题按胶囊顺序排列，组内顺序对齐站点文档', () => {
     const all = allGuideTopics()
     expect(all).toHaveLength(GUIDE_TOPICS.length)
     expect(all.map((t) => t.id)).toEqual([
-      'quick-start', 'web-docker', 'fnos', 'pc', 'ios', 'tv', 'source-pack',
+      'quick-start', 'web-docker', 'fnos', 'pc', 'macos', 'ios', 'tv', 'source-pack',
       'plugins',
       'playback', 'live', 'library', 'ai',
       'faq', 'network', 'storage', 'upgrade', 'update-backup', 'automation',
     ])
   })
 
-  it('开始使用按当前端给对应端安装指南 + 导源包；插件只给本机插件', () => {
-    const shells = Object.keys(GUIDE_SHELL_INSTALL_TOPIC) as Array<keyof typeof GUIDE_SHELL_INSTALL_TOPIC>
+  it('开始使用按当前端给对应端安装指南 + 导源包；PC 按系统分流', () => {
+    const shells = ['tv', 'ios', 'fpk', 'web'] as const
     for (const shell of shells) {
       const start = guideTopicsForGroup('start', shell).map((t) => t.id)
       expect(start).toEqual([GUIDE_SHELL_INSTALL_TOPIC[shell], 'source-pack'])
@@ -88,6 +93,10 @@ describe('指南主题表', () => {
         'faq', 'network', 'storage', 'upgrade', 'update-backup', 'automation',
       ])
     }
+    expect(guideTopicsForGroup('start', 'tauri', false).map((t) => t.id)).toEqual(['pc', 'source-pack'])
+    expect(guideTopicsForGroup('start', 'tauri', true).map((t) => t.id)).toEqual(['macos', 'source-pack'])
+    expect(guideShellLabel('tauri', false)).toBe('Windows')
+    expect(guideShellLabel('tauri', true)).toBe('macOS')
   })
 })
 
@@ -123,6 +132,7 @@ describe('设置页：搜索行左侧「? 指南」', () => {
     expect(dialog).not.toContain("id: 'recommended'")
     expect(dialog).toContain('GUIDE_GROUPS')
     expect(dialog).toContain('guideTopicsForGroup')
+    expect(dialog).toContain('guideShellLabel')
     expect(dialog).toContain('allGuideTopics')
     expect(dialog).toContain('visibleTopics')
     expect(dialog).toContain("activeTab.value = !want ? 'start' : inGroup ? want.group : 'all'")

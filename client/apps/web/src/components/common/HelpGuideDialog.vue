@@ -24,9 +24,9 @@ import { currentShell, type Shell } from '@/compat/shell'
 import {
   GUIDE_BASE,
   GUIDE_GROUPS,
-  GUIDE_SHELL_LABEL,
   GUIDE_TOPICS,
   allGuideTopics,
+  guideShellLabel,
   guideTopicById,
   guideTopicsForGroup,
   type GuideTopic,
@@ -61,7 +61,7 @@ const scroller = ref<HTMLElement>()
 const shell = ref<Shell>(currentShell())
 const activeTab = ref<DialogTabId>('start')
 
-const platformLabel = computed(() => GUIDE_SHELL_LABEL[shell.value] || 'Web')
+const platformLabel = computed(() => guideShellLabel(shell.value))
 const allTopics = allGuideTopics()
 const visibleTopics = computed<GuideTopic[]>(() => {
   if (activeTab.value === 'all') return allTopics
