@@ -1051,6 +1051,19 @@ export async function fetchSearchSnapshot(taskId: string): Promise<SearchSnapsho
 }
 
 /**
+ * 通用在线搜索联想（后端代请求爱奇艺 suggest，避免 WebView 跨源拦截）。
+ * 超时压得很短：输入时实时触发，拿不到就当没有联想，不能拖住搜索框交互。
+ */
+export async function fetchSearchSuggest(wd: string): Promise<{ ok: boolean; list: string[] }> {
+  const k = wd.trim()
+  if (!k) return { ok: true, list: [] }
+  return request<{ ok: boolean; list: string[] }>(
+    `/api/search/suggest?wd=${encodeURIComponent(k)}`,
+    { timeout: 2500 },
+  )
+}
+
+/**
  * 停止一次聚合搜索（搜索页「停止搜索」）。
  *
  * <p>后端只在站点间隙收尾；已返回的结果留在快照里，前端停止轮询后仍可见。

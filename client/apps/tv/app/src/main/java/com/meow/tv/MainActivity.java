@@ -1965,6 +1965,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 供 TvBridge 的手机遥控「返回」调用，与实体返回键走同一层级 */
+    void performRemoteBack() {
+        onBackPressed();
+    }
+
     @Override
     public void onBackPressed() {
         // O12：内嵌原生层在前时，返回键只收起它，回网页继续（不退出应用）
@@ -2262,6 +2267,8 @@ public class MainActivity extends Activity {
      */
     @Override
     protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        // 系统语音 Activity 的结果（Fongmi 同款兜底：没有 SpeechRecognizer 但有识别 Activity 时）
+        if (TvBridge.handleSpeechActivityResult(requestCode, resultCode, data)) return;
         /*
          * 文件选择器的结果必须先处理。
          *
@@ -2294,6 +2301,12 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (TvBridge.handleSpeechPermissionResult(requestCode, grantResults)) return;
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
     /**
      * 旋转后主动让 WebView 重排一次。
      *
@@ -2316,6 +2329,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         DebugServer.stop();
+        // 搜索页的手机输入服务/系统语音识别随 Activity 一起收掉，避免退出后仍占端口
+        TvBridge.shutdown();
         if (volumeObserver != null) {
             try {
                 getContentResolver().unregisterContentObserver(volumeObserver);

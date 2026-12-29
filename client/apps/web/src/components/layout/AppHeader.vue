@@ -332,7 +332,11 @@ function onDocKey(e: KeyboardEvent) {
 function onDocClick(e: MouseEvent) {
   const t = e.target as HTMLElement | null
   if (!t) return
-  if (showSites.value && !t.closest('[data-site-menu]')) showSites.value = false
+  // 搜索键盘里的「站点」按钮在 data-site-menu 之外：它派发 meow:open-sites
+  // 打开菜单后，同一次 click 冒泡到这里，不排除会把刚打开的菜单立刻关掉。
+  if (showSites.value && !t.closest('[data-site-menu], [data-site-trigger]')) {
+    showSites.value = false
+  }
   if (showMore.value && !t.closest('[data-more-menu]')) showMore.value = false
 }
 

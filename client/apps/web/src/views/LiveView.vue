@@ -3387,6 +3387,12 @@ function onKeydown(e: KeyboardEvent) {
   wake()
 }
 
+/** 手机遥控页的播放/暂停（直播流不做快进快退） */
+function onRemoteMedia(ev: Event): void {
+  const cmd = String((ev as CustomEvent<string>).detail || '')
+  if (cmd === 'play_pause') togglePlay()
+}
+
 function togglePlay() {
   const v = video.value
   if (!v) return
@@ -3914,6 +3920,7 @@ onMounted(() => {
     nowTick.value = Date.now()
   }, 30_000)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('meow-remote-media', onRemoteMedia)
   window.addEventListener('meow:lives-changed', onLivesChanged)
   document.addEventListener('fullscreenchange', onFsChange)
   // 横竖屏跟随（手机旋转时底栏出现/消失，横屏 TV 不受影响）
@@ -3980,6 +3987,7 @@ onBeforeUnmount(() => {
     window.dispatchEvent(new CustomEvent('meow:pseudofs', { detail: false }))
   }
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('meow-remote-media', onRemoteMedia)
   document.removeEventListener('fullscreenchange', onFsChange)
   window.removeEventListener('resize', onWindowResize)
   /*

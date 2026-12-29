@@ -48,7 +48,7 @@ import {
 import { currentPlatform } from './api/appUpdate'
 // 副作用导入：注册主题 → 原生的推送（TV 配置页色板 / PC 窗口底色）。
 // 不能等某个页面按需 import —— 首帧主题已经生效，晚加载会错过第一次 meow:theme。
-import './api/nativeBridge'
+import { openNative, tvRemoteBack } from './api/nativeBridge'
 import { installDiagnostics } from './diagnostics'
 import { installToolBridge } from './ai/bridge'
 import { installMediaExclusivity } from './utils/mediaExclusive'
@@ -150,6 +150,67 @@ installToolBridge()
 // 全局媒体互斥：任何 <video>/<audio> 开始播放就停掉其它在播的。
 // 这是"旧片音轨 + 新片画面重叠"的结构性保险，见 utils/mediaExclusive.ts
 installMediaExclusivity()
+
+/**
+ * TV 搜索页「手机扫码输入（搜索 / 推送 / 遥控）」的全局回调。
+ *
+ * <p>服务由 TV 壳的 RemoteInputServer 维持（随 Activity 存活），手机回推时
+ * 壳执行 `window.__meowTvRemoteInput / __meowTvRemotePush / __meowTvRemoteCommand`。
+ * 处理器必须放在 main：弹层关闭/离开搜索页后，手机页仍要能搜索、推送和遥控。
+ */
+function installTvRemoteControl(): void {
+  const w = window as unknown as {
+    __meowTvRemoteInput?: (text: string) => void
+    __meowTvRemotePush?: (url: string) => void
+    __meowTvRemoteCommand?: (action: string) => void
+    __meowTvNav?: (action: string, repeat?: number) => boolean
+    __meowTvConsumeBack?: () => boolean
+  }
+  w.__meowTvRemoteInput = (text) => {
+    const k = String(text || '').trim()
+    if (!k) return
+    // 搜索页自己的监听会接手（把词填进输入框并搜索）；不在搜索页则跳搜索页，
+    // mount 后由路由 query.wd 自动发起搜索。
+    const ev = new CustomEvent<string>('meow:remote-search', { detail: k, cancelable: true })
+    window.dispatchEvent(ev)
+    if (!ev.defaultPrevented) void router.push({ name: 'search', query: { wd: k } })
+  }
+  w.__meowTvRemotePush = (url) => {
+    const u = String(url || '').trim()
+    if (!/^https?:\/\//i.test(u)) return
+    const ev = new CustomEvent<string>('meow:remote-push', { detail: u, cancelable: true })
+    window.dispatchEvent(ev)
+    if (ev.defaultPrevented) return
+    openNative(u, '手机推送', '', 0)
+  }
+  w.__meowTvRemoteCommand = (action) => {
+    const a = String(action || '').toLowerCase()
+    if (a === 'up' || a === 'down' || a === 'left' || a === 'right' || a === 'enter') {
+      w.__meowTvNav?.(a, 0)
+      return
+    }
+    if (a === 'back') {
+      try {
+        if (w.__meowTvConsumeBack?.()) return
+      } catch {
+        /* 页面返回链异常时继续走原生回退 */
+      }
+      if (!tvRemoteBack()) {
+        try {
+          history.back()
+        } catch {
+          /* no-op */
+        }
+      }
+      return
+    }
+    if (a === 'play_pause' || a === 'seek_back' || a === 'seek_forward') {
+      // 播放器（点播/直播）监听这个事件做真实播放控制；不在播放页则无害。
+      window.dispatchEvent(new CustomEvent<string>('meow-remote-media', { detail: a }))
+    }
+  }
+}
+installTvRemoteControl()
 
 /**
  * 设置读写的原生桥（TV 扫码推送用）。
