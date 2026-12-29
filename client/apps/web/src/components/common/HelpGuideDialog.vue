@@ -1,10 +1,14 @@
 <script setup lang="ts">
 /**
- * 「帮助与指南」弹框（2026-12-10）。
+ * 「帮助与指南」弹框（2026-12-10，2026-12-29 加分类胶囊）。
  *
  * 设置页搜索框左侧「? 指南」打开；首页空态、转码错误等场景也复用同一个弹框。
  * 正文不在这里维护：主题表见 `help/guideTopics.ts`，文档正文在站点
  * `site/docs/guide/`，这里只给「一句话 + 深链」。
+ *
+ * 弹框顶部按分类筛选：默认「开始使用」按当前端给安装指南 + 导源包；「插件」只留本机插件；
+ * 「日常使用」「更新与维护」按主题表过滤；「全部」按分类顺序整理完整主题表。
+ * 从 `?help=1&topic=...` 进入时优先切到该主题所在分类并聚焦该行，分类中不可见则回退「全部」。
  *
  * TV 三条硬约定（照抄 AboutDialog / UpdateDialog，缺一条就会"遥控器失灵"）：
  *  1. `Teleport to body` + `data-tv-scope`：设置页的 `main` 有层叠上下文，
@@ -15,8 +19,30 @@
  *     焦点把长列表滚进视口，所以**不要**再给容器加 `data-tv-scroll`（那会
  *     多出一个无意义的停靠点，还把正常的按钮遍历打断）。
  */
-import { nextTick, onMounted, ref, watch } from 'vue'
-import { GUIDE_BASE, GUIDE_TOPICS, guideTopicById } from '@/help/guideTopics'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { currentShell, type Shell } from '@/compat/shell'
+import {
+  GUIDE_BASE,
+  GUIDE_GROUPS,
+  GUIDE_SHELL_LABEL,
+  GUIDE_TOPICS,
+  allGuideTopics,
+  guideTopicById,
+  guideTopicsForGroup,
+  type GuideTopic,
+} from '@/help/guideTopics'
+
+type DialogTabId = GuideTopic['group'] | 'all'
+
+interface DialogTab {
+  id: DialogTabId
+  label: string
+}
+
+const TABS: DialogTab[] = [
+  ...GUIDE_GROUPS.map((g) => ({ id: g.id, label: g.label })),
+  { id: 'all', label: `全部 ${GUIDE_TOPICS.length}` },
+]
 
 const props = defineProps<{
   open: boolean
@@ -32,6 +58,15 @@ const emit = defineEmits<{
 
 const closeBtn = ref<HTMLElement>()
 const scroller = ref<HTMLElement>()
+const shell = ref<Shell>(currentShell())
+const activeTab = ref<DialogTabId>('start')
+
+const platformLabel = computed(() => GUIDE_SHELL_LABEL[shell.value] || 'Web')
+const allTopics = allGuideTopics()
+const visibleTopics = computed<GuideTopic[]>(() => {
+  if (activeTab.value === 'all') return allTopics
+  return guideTopicsForGroup(activeTab.value, shell.value)
+})
 
 /** 把焦点交给 tv-nav（TV 壳）或原生 focus —— 与 AboutDialog 同一套判据。 */
 function focusEl(el: HTMLElement | undefined | null, pin = true): void {
@@ -48,8 +83,13 @@ function focusEl(el: HTMLElement | undefined | null, pin = true): void {
 }
 
 function onOpen(): void {
+  shell.value = currentShell()
+  const want = props.initialTopic ? guideTopicById(props.initialTopic) : null
+  // 普通打开默认看当前端「开始使用」；深链优先切到所在分类。
+  // 若目标不在该分类（别的端安装文档 / 快速开始等），回退到「全部」保证深链仍能定位目标行。
+  const inGroup = want ? guideTopicsForGroup(want.group, shell.value).some((t) => t.id === want.id) : false
+  activeTab.value = !want ? 'start' : inGroup ? want.group : 'all'
   void nextTick(() => {
-    const want = props.initialTopic ? guideTopicById(props.initialTopic) : null
     const list = scroller.value?.querySelectorAll<HTMLElement>('[data-guide-topic]')
     if (want && list?.length) {
       const hit = Array.from(list).find((el) => el.dataset.guideTopic === want.id)
@@ -58,8 +98,16 @@ function onOpen(): void {
         return
       }
     }
-    // 没有指定主题 / 指定 id 不存在：落到第一项；再退到「关闭」保底
+    // 没有指定主题 / 指定 id 不存在：落到当前筛选的第一项；再退到「关闭」保底
     focusEl(list?.[0] ?? closeBtn.value)
+  })
+}
+
+function pickTab(id: DialogTabId): void {
+  if (activeTab.value === id) return
+  activeTab.value = id
+  void nextTick(() => {
+    if (scroller.value) scroller.value.scrollTop = 0
   })
 }
 
@@ -103,7 +151,9 @@ function openDoc(path: string): void {
           </span>
           <div class="min-w-0 flex-1">
             <h2 id="help-title" class="text-sm font-medium text-ink">帮助与指南</h2>
-            <p class="mt-0.5 text-[11px] text-ink-3">选一项打开对应文档；TV 可用方向键选择</p>
+            <p class="mt-0.5 text-[11px] text-ink-3">
+              当前设备：{{ platformLabel }} · 点一项打开文档
+            </p>
           </div>
           <button
             type="button"
@@ -124,12 +174,39 @@ function openDoc(path: string): void {
         </div>
 
         <!--
+          分类胶囊固定在列表上方，不随列表滚动；窄屏/大字号下横向滚动。
+          最小点击热区沿用弹框内 11px 按钮风格，TV 遥控器靠焦点框定位。
+        -->
+        <div
+          class="no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto border-b border-line px-2.5 py-2"
+          role="tablist"
+          aria-label="指南分类"
+        >
+          <button
+            v-for="t in TABS"
+            :key="t.id"
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === t.id"
+            class="shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition"
+            :class="
+              activeTab === t.id
+                ? 'border-accent bg-accent font-medium text-on-accent'
+                : 'border-line bg-field/40 text-ink-2 hover:bg-card-hover hover:text-ink'
+            "
+            @click="pickTab(t.id)"
+          >
+            {{ t.label }}
+          </button>
+        </div>
+
+        <!--
           列表项就是滚动锚点：焦点移动时 tv-nav 会把它滚进视口。
           不要再给这个容器加 data-tv-scroll（见文件头注释第 3 条）。
         -->
-        <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5">
+        <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5" role="tabpanel">
           <button
-            v-for="(t, i) in GUIDE_TOPICS"
+            v-for="(t, i) in visibleTopics"
             :key="t.id"
             type="button"
             :data-guide-topic="t.id"
