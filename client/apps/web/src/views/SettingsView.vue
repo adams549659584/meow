@@ -108,6 +108,8 @@ import {
   getLastConfigImport,
   importConfig,
   importLives,
+  uploadLocalPack,
+  type LocalPackEntry,
   previewTvboxLives,
   probeConfigDepot,
   refreshSource,
@@ -3467,6 +3469,11 @@ const cfgBusy = ref(false)
 const cfgReadPhase = ref('')
 const cfgMsg = ref('')
 const cfgMsgOk = ref(false)
+const localPackInput = ref<HTMLInputElement>()
+const localPackBusy = ref(false)
+const localPackMsg = ref('')
+const localPackName = ref('')
+const localPackEntries = ref<LocalPackEntry[]>([])
 
 /**
  * 消费手机扫码推送的地址（壳写进 localStorage 的 `meow.conn.push`）。
@@ -4604,6 +4611,110 @@ function clearNoise() {
   void saveNoise()
 }
 
+function friendlyConfigUrl(url: string): string {
+  const u = String(url || '')
+  if (!/^file:\/\//i.test(u)) return u
+  try {
+    const p = decodeURIComponent(u.replace(/^file:\/\/\/?/i, ''))
+    const segs = p.split('/').filter(Boolean)
+    return '本地源包 · ' + (segs[segs.length - 1] || p)
+  } catch {
+    return '本地源包'
+  }
+}
+
+function pickLocalPack() {
+  const bridge = (window as any).meowTv
+  // TV 遥控器的 OK 是 tv-nav 合成 click，WebView 不认作用户手势，input.click()
+  // 不会弹系统选择器（.77 实测：焦点框正常但按 OK 没反应）。新壳用原生桥选文件。
+  if (bridge && typeof bridge.pickFile === 'function') {
+    ;(window as any).__meowTvFilePicked = (raw: string) => {
+      let r: any = null
+      try {
+        r = typeof raw === 'string' ? JSON.parse(raw) : raw
+      } catch {
+        r = null
+      }
+      if (!r) {
+        localPackMsg.value = '读取文件失败'
+        focusTvSelector('[data-local-pack-btn]')
+        return
+      }
+      if (r.cancelled) {
+        focusTvSelector('[data-local-pack-btn]')
+        return
+      }
+      if (!r.ok) {
+        localPackMsg.value = r.error || '读取文件失败'
+        focusTvSelector('[data-local-pack-btn]')
+        return
+      }
+      try {
+        const bin = atob(String(r.data || ''))
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        const file = new File([bytes], String(r.name || 'local-pack'), {
+          type: String(r.mime || ''),
+        })
+        void uploadLocalPackFile(file)
+      } catch (err: any) {
+        localPackMsg.value = err?.message || String(err)
+      }
+    }
+    try {
+      bridge.pickFile()
+      return
+    } catch {
+      /* 老壳没有这个方法时退回 input */
+    }
+  }
+  localPackInput.value?.click()
+}
+
+async function onLocalPackFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const f = input.files?.[0]
+  input.value = ''
+  if (!f) return
+  await uploadLocalPackFile(f)
+}
+
+async function uploadLocalPackFile(f: File) {
+  localPackBusy.value = true
+  localPackMsg.value = `正在读取本地源包：${f.name}…`
+  localPackName.value = ''
+  localPackEntries.value = []
+  try {
+    const r = await uploadLocalPack(f)
+    if (!r.ok) {
+      localPackMsg.value = r.msg || '本地源包解析失败'
+      focusTvSelector('[data-local-pack-btn]')
+      return
+    }
+    localPackName.value = r.fileName || f.name
+    localPackEntries.value = r.entries || []
+    if (localPackEntries.value.length === 1) {
+      localPackMsg.value = ''
+      await doPreviewImport(localPackEntries.value[0].url)
+    } else if (localPackEntries.value.length > 1) {
+      localPackMsg.value = `找到 ${localPackEntries.value.length} 个可用配置，请选择要读取的入口`
+      await nextTick()
+      focusTvSelector('[data-local-pack-entries] button')
+    }
+  } catch (err: any) {
+    localPackMsg.value = err?.message || String(err)
+    focusTvSelector('[data-local-pack-btn]')
+  } finally {
+    localPackBusy.value = false
+  }
+}
+
+async function chooseLocalPackEntry(entry: LocalPackEntry) {
+  if (localPackBusy.value) return
+  localPackMsg.value = ''
+  await doPreviewImport(entry.url)
+}
+
 /**
  * 第一步：预览。后端 dryRun，只算不写。
  *
@@ -4614,9 +4725,9 @@ async function doPreviewImport(urlOverride?: string) {
   const url = (urlOverride ?? cfgUrl.value).trim()
   // 直接从输入框读 = 不是切仓：来源标记作废（切仓走 urlOverride 且先设好名字）
   if (!urlOverride) pendingRepoName.value = ''
-  if (!/^https?:\/\//i.test(url)) {
+  if (!/^(https?:\/\/|file:\/\/)/i.test(url)) {
     cfgMsgOk.value = false
-    cfgMsg.value = '请填 http(s) 开头的配置地址'
+    cfgMsg.value = '请填 http(s) 配置地址，或选择本地源包'
     return
   }
   cfgBusy.value = true
@@ -4856,9 +4967,9 @@ async function waitImportJobWithMask(): Promise<ConfigImportResult> {
 /** 第二步：确认写入。按面板当前所选策略执行（不是读取时那份）。 */
 async function doImportConfig() {
   const url = cfgPreview.value?.url || cfgUrl.value.trim()
-  if (!/^https?:\/\//i.test(url)) {
+  if (!/^(https?:\/\/|file:\/\/)/i.test(url)) {
     cfgMsgOk.value = false
-    cfgMsg.value = '请填 http(s) 开头的配置地址'
+    cfgMsg.value = '请填 http(s) 配置地址，或选择本地源包'
     return
   }
   // 按钮已经 disabled，这里再挡一次：回车/脚本路径不能绕过"数字已过期"
@@ -8091,6 +8202,21 @@ function scrollWindowTo(top: number) {
 }
 
 /**
+ * TV 设置页里把焦点钉到指定控件。
+ *
+ * 从系统文件选择器回来 / 异步预览落地后，tv-nav 会把焦点重置到左导航首项；
+ * 这里显式交还焦点，避免用户还得再按回「搜索与源」找预览按钮。
+ */
+function focusTvSelector(selector: string): boolean {
+  if (!tvMode) return false
+  const el = document.querySelector<HTMLElement>(selector)
+  if (!el) return false
+  const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+  if (typeof w.__meowTvFocus !== 'function') return false
+  return w.__meowTvFocus(el, true)
+}
+
+/**
  * 读取/切换源完成后把导入预览卡滚到可视区。
  *
  * <p>预览卡在多仓列表/探测说明下方；不滚过去的话按钮变回可点、上方多出结果，
@@ -8105,10 +8231,11 @@ async function revealCfgPreview(): Promise<void> {
   if (c && c.scrollHeight > c.clientHeight + 1) {
     const top = c.scrollTop + (el.getBoundingClientRect().top - c.getBoundingClientRect().top) - 8
     scrollContainerTo(c, Math.max(0, top))
-    return
+  } else {
+    const top = el.getBoundingClientRect().top + window.scrollY - stickyTopOffset()
+    scrollWindowTo(Math.max(0, top))
   }
-  const top = el.getBoundingClientRect().top + window.scrollY - stickyTopOffset()
-  scrollWindowTo(Math.max(0, top))
+  focusTvSelector('[data-cfg-preview] [data-cfg-confirm]')
 }
 
 /**
@@ -10114,6 +10241,27 @@ onBeforeUnmount(() => {
           undo-pop 只在备份刚产生的那一次播放（见 backupFresh），
           平时是静止胶囊，不当告警徽标用。
         -->
+        <!--
+          本地源包：直接选 TVBox/影视仓/Fongmi 风格的 zip/json，不用解压到系统根目录，
+          也不用填 clan:// 路径。后端解包后回候选入口，仍走同一预览/确认流程。
+        -->
+        <button
+          type="button"
+          tabindex="0"
+          data-local-pack-btn
+          class="set-btn set-btn--ghost shrink-0"
+          :disabled="localPackBusy || cfgBusy"
+          @click="pickLocalPack"
+        >
+          {{ localPackBusy ? '读取中…' : '选本地包' }}
+        </button>
+        <input
+          ref="localPackInput"
+          type="file"
+          accept=".zip,.json,.txt,.js,.mjs,.py,application/zip,application/json,text/plain,text/javascript,application/javascript,text/x-python"
+          class="hidden"
+          @change="onLocalPackFile"
+        />
         <button
           class="set-btn set-btn--primary"
           :disabled="cfgBusy"
@@ -10139,7 +10287,33 @@ onBeforeUnmount(() => {
 
       <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
         <span>GitHub 地址自动走加速；多仓索引直接「读取」，会列仓并探测。</span>
+        <span>本地源包可直选 TVBox / 影视仓 / Fongmi 的 ZIP、配置 JSON/TXT，或单个 JS/PY 脚本。</span>
       </div>
+      <div
+        v-if="localPackEntries.length > 1"
+        class="mt-1.5 rounded-md border border-accent/30 bg-accent/5 px-2.5 py-2 text-[11px]"
+        data-local-pack-entries
+      >
+        <div class="text-ink-2">
+          本地源包 {{ localPackName }}：选择要读取的配置入口
+        </div>
+        <div class="mt-1.5 flex flex-wrap gap-1.5">
+          <button
+            v-for="e in localPackEntries"
+            :key="e.url"
+            type="button"
+            class="rounded-md border border-line bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            :disabled="localPackBusy || cfgBusy"
+            @click="chooseLocalPackEntry(e)"
+          >
+            {{ e.name }}
+            <span class="text-ink-3">
+              {{ e.kind === 'urls' ? `多仓 ${e.repos || 0}` : `单仓 ${e.sites || 0} 站` }}
+            </span>
+          </button>
+        </div>
+      </div>
+      <p v-if="localPackMsg" class="mt-1.5 text-[11px] text-ink-3">{{ localPackMsg }}</p>
 
       <!--
         源生命周期：检查上游更新 / 刷新实例缓存。
@@ -10280,7 +10454,7 @@ onBeforeUnmount(() => {
             内置 {{ cfgPreview.builtin }} 个（不在配置里，导入删不掉）
           </span>
         </div>
-        <p class="mt-0.5 break-all text-[11px] text-ink-3">{{ cfgPreview.url }}</p>
+        <p class="mt-0.5 break-all text-[11px] text-ink-3">{{ friendlyConfigUrl(cfgPreview.url) }}</p>
         <!-- 切仓来源：输入框里是索引地址，这里说清"这一份是索引里的哪个仓" -->
         <p v-if="pendingRepoName" class="mt-0.5 text-[11px] text-ink-3">
           来自仓：<span class="text-ink-2">{{ pendingRepoName }}</span>
@@ -10501,6 +10675,7 @@ onBeforeUnmount(() => {
         </p>
         <div class="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
           <button
+            data-cfg-confirm
             class="set-btn set-btn--primary"
             :disabled="cfgBusy || cfgPlanStale"
             @click="doImportConfig"
@@ -10546,7 +10721,7 @@ onBeforeUnmount(() => {
         上次导入：<template v-if="cfgSummary.repoName">来自「{{ cfgSummary.repoName }}」·
         </template>{{ cfgSummary.sites }}/{{ cfgSummary.total }} 站
         <span v-if="cfgSummary.url" class="ml-1 break-all font-mono opacity-70">
-          {{ cfgSummary.url }}
+          {{ friendlyConfigUrl(cfgSummary.url) }}
         </span>
         <span v-if="cfgSummary.dex2jvm?.partial" class="ml-1 text-warn">
           · JVM 部分转换：剔除 {{ cfgSummary.dex2jvm.removedClasses || 0 }} 个坏类（其余站可用）

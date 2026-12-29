@@ -2385,6 +2385,8 @@ public class MainActivity extends Activity {
      */
     @Override
     protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        // 原生文件选择器（TV 遥控器 OK 触发，不经过 WebView input.click 手势限制）
+        if (TvBridge.handlePickFileActivityResult(requestCode, resultCode, data)) return;
         // 系统语音 Activity 的结果（Fongmi 同款兜底：没有 SpeechRecognizer 但有识别 Activity 时）
         if (TvBridge.handleSpeechActivityResult(requestCode, resultCode, data)) return;
         /*

@@ -230,6 +230,22 @@ TV / Fongmi 读标准 `Header[]` 结构（按 host 匹配）：
 探测时间），所以**重启后设置页仍能直接列仓切换**，不用重新粘贴索引地址；
 列表超过 24 小时只提示刷新，不会自动删。
 
+## 本地源包（ZIP / 单文件）
+
+本地源包和在线源包共用同一份配置结构，不要求额外的清单字段；放到 ZIP 里或直接选单个文件即可导入，
+入口在「设置 → 搜索与源 → 选本地包」，完整操作与限制见 [导入源包 · 本地源包](/guide/source-pack#本地源包-不上传、不搭服务)。
+
+- 入口是任意包含 `sites` 或 `urls` 的 `.json` / `.txt`；同名优先
+  `config.all.json`、`config.json`、`config.sites.json`，多入口会列出候选让用户选；
+- `clan://TVBox/...`、`clan://localhost/...`、`file://`、`/TVBox/...`、`/storage/...`、
+  `/sdcard/...`、`/emulated/...` 和相对路径会按包内实际文件归一；顶层 `spider` / `spiderJvm`
+  的相对路径也映射到包内；
+- 单个 `.js` / `.mjs` / `.py` 会按文件名自动生成 `<stem>.config.json` 的单站配置
+  （`key=local_<包哈希前8位>_<stem>`、`type=3`、`api` 指向包内脚本），脚本本身不改；
+- 单个脚本需自包含；ZIP 里的 JS 相对 `require/import` 只能引用包内文件；Python 目前只同步入口 `.py`；
+- 上传上限 64 MB，ZIP 解压上限 128 MB、最多 2000 个文件；入口 JSON/TXT 单文件上限 8 MB；
+- 不支持直接选已解压目录；本地源不支持「检查更新」，重选新包更新。
+
 ## 伪装配置：图片包与 base64
 
 生态里配置常被伪装成非 JSON，后端会剥两层：

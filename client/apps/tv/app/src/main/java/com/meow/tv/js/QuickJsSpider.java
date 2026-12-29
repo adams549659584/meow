@@ -615,6 +615,18 @@ public final class QuickJsSpider {
      */
     private String download(String url) throws IOException {
         if (url.startsWith("js:")) return url.substring(3);
+        if (url.startsWith("file://")) {
+            try {
+                java.io.File f = new java.io.File(java.net.URI.create(url));
+                if (!f.isFile()) throw new IOException("脚本不存在: " + url);
+                return new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException("读取本地脚本失败: " + e.getMessage());
+            }
+        }
         Request req = new Request.Builder().url(url).build();
         try (Response resp = HTTP.newCall(req).execute()) {
             if (!resp.isSuccessful()) throw new IOException("HTTP " + resp.code() + " " + url);

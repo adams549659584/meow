@@ -135,6 +135,7 @@ services:
     # 与 pyrt 的 /data/py-scripts 同一模式；:ro 只读（缓存落容器 /tmp）。
     volumes:
       - ../../data/park-sources:/data/park-sources:ro
+      - ../../data/local-packs:/data/local-packs:ro
       # 红果门面 device_id/keystore 与列表缓存（升级/重建容器不丢设备身份）。
       - ../../data/hongguo:/data/hongguo
       # 猫源缓存/状态（壳与真身 bundle、profile），升级重建不丢。

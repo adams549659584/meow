@@ -42,6 +42,26 @@ Bridge.installClassLoaderIfAbsent()   ← 装 URLClassLoader（JVM）或 DexClas
 导入流程本身分两段：**探测**（拿配置、解析站点数、检测可用性）和**确认**（写入）。
 预览阶段不落盘。
 
+### 本地源包上传
+
+`POST /api/config/local-pack?name=<文件名>` 接收 ZIP / JSON / TXT / 单个 JS、MJS、PY 原始字节（上限 64 MB），
+解包到 `data/local-packs/lp_<16位哈希>/`（ZIP 按字节哈希；非 ZIP 单文件把文件名一起算进哈希，
+避免同名内容换文件名时复用旧的自动入口）。ZIP 解压上限 128 MB、最多 2000 个文件；
+扫描含 `sites` 或 `urls` 的 JSON/TXT 入口（单文件 8 MB、最多 80 个候选，优先
+`config.all.json` / `config.json` / `config.sites.json`），返回 `file://` URL 列表；
+ZIP 内不自动为单个脚本生成入口。
+
+单个 `.js` / `.mjs` / `.py` 如果扫描不到配置入口，会生成 `<stem>.config.json` 单站配置再走同一流程：
+`key=local_<packId前8位>_<stem>`、`name=<stem>`、`type=3`、`api=./<文件名>`，
+`searchable=1`、`filterable=1`；脚本本身不改，依赖同目录文件的需打 ZIP。
+
+之后仍调用 `POST /api/config/import`（`url=file:///...`，只允许 `data/local-packs` 内的受管文件），
+解析时把 `clan://`、`clan://localhost/...`、`file://`、设备绝对路径（`/TVBox/...`、`/storage/...`、
+`/sdcard/...`、`/emulated/...`）按包根目录归一，相对路径先按入口文件解析、找不到再按包根后缀兜底；
+顶层 `spider` / `spiderJvm` 的相对路径也映射到包内文件。
+`.py` 落盘到 `py-scripts/py/` 与 `py-scripts/`（TV 推送），`.js` 通过 `file://` 由 drpy / QuickJS 读取，
+`jar/dex` 走既有 `Jars` / `Dex2Jvm` / `DexClassLoader`。本地来源不支持「检查更新」。
+
 ## 三、落盘：数据目录
 
 ```
@@ -50,6 +70,7 @@ data/
   policy.json           用户策略（弹幕 API、DNS、代理…）
   state-*.json          收藏 / 进度
   cache/                转码与 TTL 缓存（可丢）
+  local-packs/          本地源包解包目录（受管 file://，不参与检查更新）
   jars/                 spider jar 缓存
   posters/              刮削封面
   park-sources/         Park 源脚本（导入期按 parkSources 下载）

@@ -386,8 +386,29 @@ function decodeSpecifier(spec) {
   return out
 }
 
-function requireModule(rawSpec) {
-  const spec = decodeSpecifier(rawSpec)
+function makeRequire(baseFile) {
+  return (spec) => requireModule(spec, baseFile)
+}
+
+function requireModule(rawSpec, baseFile) {
+  let spec = decodeSpecifier(rawSpec)
+  if (spec.startsWith('./') || spec.startsWith('../')) {
+    const baseDir = baseFile ? path.dirname(baseFile) : ''
+    const marker = `${path.sep}local-packs${path.sep}`
+    const mi = baseDir.indexOf(marker)
+    if (mi < 0) throw new Error('relative import only allowed inside a local source pack: ' + spec)
+    const rest = baseDir.slice(mi + marker.length)
+    const packId = rest.split(path.sep)[0]
+    const packRoot = path.join(baseDir.slice(0, mi), 'local-packs', packId)
+    let resolved = path.resolve(baseDir, spec)
+    if (!fs.existsSync(resolved) && fs.existsSync(resolved + '.js')) resolved += '.js'
+    if (!resolved.startsWith(packRoot + path.sep)) throw new Error('module escapes local pack: ' + spec)
+    const cacheKey = 'local:' + resolved
+    if (moduleCache.has(cacheKey)) return moduleCache.get(cacheKey)
+    const mod = evalModule(fs.readFileSync(resolved, 'utf8'), resolved)
+    moduleCache.set(cacheKey, mod)
+    return mod
+  }
   if (moduleCache.has(spec)) return moduleCache.get(spec)
 
   if (spec.startsWith('assets://')) {
@@ -534,7 +555,7 @@ function evalModule(source, name) {
   const code = convertEsm(source)
   const mod = { exports: {} }
   const fn = new Function('module', 'exports', '__req', '__filename', code)
-  fn(mod, mod.exports, requireModule, name)
+  fn(mod, mod.exports, makeRequire(name), name)
   return mod.exports
 }
 
@@ -762,6 +783,10 @@ const normalizeSpider = compat.normalizeSpider
  */
 async function loadSpider(api, ext, opts) {
   const source = await fetchScript(api)
+  const scriptFile = api.startsWith('file://')
+    ? require('url').fileURLToPath(api)
+    : api
+  const localReq = makeRequire(scriptFile)
   // 规则文件（ext 是 URL/路径时）：**我们自己取，再把源码交给 init**。
   //
   // 为什么不交给 drpy2 自己取：它内部 `request()` 的返回形状与宿主实现强相关
@@ -784,12 +809,13 @@ async function loadSpider(api, ext, opts) {
       console.warn('[drpy] rule prefetch failed, fallback to url:', e.message)
     }
   } else if (typeof ext === 'string' && ext.trim()) {
-    // 本地规则文件：配置里用绝对路径时直接读，省掉一次网络往返。
-    // 只在"看起来是路径且确实存在"时才读，避免把规则源码误当路径。
+    // 本地规则文件：file:// / 绝对路径直接读，省掉一次网络往返。
     try {
-      const looksPath = /^[a-zA-Z]:[\/]|^\//.test(ext.trim())
-      if (looksPath && fs.existsSync(ext.trim())) {
-        extArg = fs.readFileSync(ext.trim(), 'utf8')
+      const ev = ext.trim()
+      const looksPath = ev.startsWith('file://') || /^[a-zA-Z]:[\/]|^\//.test(ev)
+      if (looksPath) {
+        const ep = ev.startsWith('file://') ? require('url').fileURLToPath(ev) : ev
+        if (fs.existsSync(ep)) extArg = fs.readFileSync(ep, 'utf8')
       }
     } catch (e) {
       /* 读不到就原样传给引擎 */
@@ -822,7 +848,7 @@ ${code}
 ; return module.exports;
 })`,
       context, { filename: api, timeout: 15000 })
-    const returned = fn(mod, mod.exports, requireModule, api)
+    const returned = fn(mod, mod.exports, localReq, scriptFile)
     exported = sandbox.__JS_SPIDER__
     if (!exported && returned && Object.keys(returned).length) {
       const e = returned
@@ -851,7 +877,7 @@ ${code}
 ;   return typeof spider.__jsEvalReturn==='function' ? spider.__jsEvalReturn() : spider;
 ; }
 ; return null})`, context)
-      exported = wrapped(requireModule)
+      exported = wrapped(localReq)
     }
   } catch (e) {
     throw new Error('script eval failed: ' + e.message)
@@ -933,6 +959,10 @@ async function fetchScript(api) {
   if (api.startsWith('js:')) return api.substring(3)
   if (/^https?:\/\//i.test(api)) {
     return await httpGetText(api, 20000)
+  }
+  if (api.startsWith('file://')) {
+    const p = require('url').fileURLToPath(api)
+    return fs.readFileSync(p, 'utf8')
   }
   // 本地路径：支持绝对路径与相对本目录
   const p = path.isAbsolute(api) ? api : path.join(__dirname, api)

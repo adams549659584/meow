@@ -33,6 +33,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
+import java.util.UUID;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -1755,6 +1763,7 @@ public class ApiServer {
         if (m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS")) return false;
         return path.startsWith("/api/state/")
                 || path.equals("/api/config/import")
+                || path.equals("/api/config/local-pack")
                 || path.equals("/api/config/backup")
                 || path.equals("/api/config/history")
                 || path.equals("/api/config/site/remove")
@@ -2252,6 +2261,16 @@ public class ApiServer {
             // 下面的站点分派，被当成 site="config"、action="import" 去调一个不存在的类。
             if ("/api/config/import".equals(path)) {
                 handleConfigImport(ex);
+                return;
+            }
+            /*
+             * 本地源包上传/解包：前端把用户选的 zip/json 原样 POST 过来，
+             * 后端落到 data/local-packs/<内容哈希>/ 并回可预览的入口列表。
+             * 后续读取/预览/确认仍走 /api/config/import（url=file:///...），
+             * 复用既有 diff、备份、替换/并入、后台转换，不另造一套导入逻辑。
+             */
+            if ("/api/config/local-pack".equals(path)) {
+                handleLocalPackUpload(ex);
                 return;
             }
             /*
@@ -5920,6 +5939,11 @@ public class ApiServer {
             out.put("ok", false).put("url", url).put("checkedAt", now);
             if (url.isEmpty()) {
                 out.put("msg", "没有可检查的源配置地址（本地文件导入无法检查）");
+                saveSourceCheck(out);
+                return out.toString();
+            }
+            if (url.toLowerCase(Locale.ROOT).startsWith("file://")) {
+                out.put("msg", "本地源包不支持自动检查更新，请重新选择新包导入");
                 saveSourceCheck(out);
                 return out.toString();
             }
@@ -17428,6 +17452,10 @@ public class ApiServer {
      * 认成坏仓（2026-12-16 实测：肥猫单仓 / 肥猫多仓）。统一走这里。
      */
     private static String[] fetchConfigSmart(String url, List<String> proxies) {
+        if (isLocalPackUrl(url)) {
+            String local = readLocalPackText(url);
+            if (local != null) return new String[]{local, url};
+        }
         String raw = fetchTextAccel(url, IMPORT_TIMEOUT_MS, proxies);
         String eff = url;
         if (looksLikeHtml(raw)) {
@@ -20023,7 +20051,8 @@ public class ApiServer {
     private static String resolveUrl(String baseUrl, String uri) {
         if (uri == null || uri.isEmpty()) return baseUrl;
         String ref = uri.trim();
-        if (ref.startsWith("http://") || ref.startsWith("https://")) return ref;
+        if (ref.startsWith("http://") || ref.startsWith("https://")
+                || ref.startsWith("file://") || ref.startsWith("clan://")) return ref;
         try {
             int sep = baseUrl.indexOf("://");
             if (sep < 0) return baseUrl + ref;
@@ -23032,8 +23061,8 @@ public class ApiServer {
             return;
         }
         String url = in.optString("url", "").trim();
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            sendJson(ex, 400, "{\"code\":-1,\"msg\":\"url must be http(s)\"}");
+        if (!url.startsWith("http://") && !url.startsWith("https://") && !isLocalPackUrl(url)) {
+            sendJson(ex, 400, "{\"code\":-1,\"msg\":\"url must be http(s) or a managed local pack file\"}");
             return;
         }
         final List<String> proxies = proxiesFromBody(in);
@@ -23055,7 +23084,7 @@ public class ApiServer {
                 return;
             }
             try {
-                doc = parseJsonLoose(raw, base);
+                doc = parseConfigDoc(raw, base);
             } catch (Exception e) {
                 // 同上：JSONException 的 message 可能带整段二进制响应体
                 sendJson(ex, 400, "{\"code\":-1,\"msg\":" + JSONObject.quote(
@@ -23770,6 +23799,13 @@ public class ApiServer {
     /** 仓的默认展示名：URL 的主机名（取不到时退回整条 URL）。 */
     private static String repoNameOf(String url) {
         try {
+            if (url.startsWith("file://")) {
+                Path p = Paths.get(URI.create(url));
+                if (p.getFileName() != null) return p.getFileName().toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
             String h = java.net.URI.create(url).getHost();
             if (h != null && !h.isEmpty()) return h;
         } catch (Throwable ignored) {
@@ -23811,7 +23847,8 @@ public class ApiServer {
              * 报「连不上」会误导；这里明确说是本地包、当前构建不支持。
              */
             String lowerUrl = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
-            if (lowerUrl.startsWith("file://") || lowerUrl.startsWith("clan://")) {
+            if ((lowerUrl.startsWith("file://") || lowerUrl.startsWith("clan://"))
+                    && !isLocalPackUrl(url)) {
                 o.put("ok", false).put("local", true)
                         .put("error", "本地包条目（需设备上放好本地包；猫窝暂不支持这种协议）");
                 return o;
@@ -23837,7 +23874,7 @@ public class ApiServer {
                         o.put("ok", false).put("error", HTML_CONFIG_ERROR);
                         return o;
                     }
-                    doc = parseJsonLoose(raw, smart[1]);
+                    doc = parseConfigDoc(raw, smart[1]);
                 }
             }
             /*
@@ -24450,6 +24487,520 @@ public class ApiServer {
         }
     }
 
+    private static final long LOCAL_PACK_MAX_UPLOAD = 64L * 1024 * 1024;
+    private static final long LOCAL_PACK_MAX_EXTRACT = 128L * 1024 * 1024;
+    private static final int LOCAL_PACK_MAX_FILES = 2000;
+
+    private static String sha256Hex(byte[] data) {
+        return sha256Hex(null, data);
+    }
+
+    /** 单文件本地包要把文件名算进 key：同一份脚本换名重传时不能复用旧文件名的自动入口。 */
+    private static String sha256Hex(String salt, byte[] data) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            if (salt != null) {
+                md.update(salt.getBytes(StandardCharsets.UTF_8));
+                md.update((byte) 0);
+            }
+            byte[] out = md.digest(data);
+            StringBuilder sb = new StringBuilder(out.length * 2);
+            for (byte b : out) sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static byte[] readLimited(InputStream in, long max) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        long total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > max) throw new IOException("文件太大（上限 " + (max / 1024 / 1024) + " MB）");
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static String safeLocalPackName(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty()) return "local-pack.zip";
+        s = s.replace('\\', '/');
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0) s = s.substring(slash + 1);
+        s = s.replaceAll("[\\r\\n\\t\\x00-\\x1f]", "").trim();
+        if (s.isEmpty() || ".".equals(s) || "..".equals(s)) return "local-pack.zip";
+        return s;
+    }
+
+    private static Path localPacksRoot() throws Exception {
+        return core.DataPaths.dir("local-packs").toAbsolutePath().normalize();
+    }
+
+    /**
+     * 仅允许 file:// 指向 data/local-packs 内的文件：用户手动猜系统路径一律拒绝。
+     * 返回 null 表示不是受管本地包文件。
+     */
+    private static Path localPackFileOf(String url) {
+        if (url == null) return null;
+        String s = url.trim();
+        if (!s.regionMatches(true, 0, "file://", 0, 7)) return null;
+        try {
+            Path root = localPacksRoot();
+            Path p = Paths.get(URI.create(s)).toAbsolutePath().normalize();
+            if (!p.startsWith(root) || !Files.isRegularFile(p)) return null;
+            return p;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Path localPackRootOfUrl(String url) {
+        Path f = localPackFileOf(url);
+        if (f == null) return null;
+        try {
+            Path root = localPacksRoot();
+            Path rel = root.relativize(f);
+            if (rel.getNameCount() < 2) return null;
+            return root.resolve(rel.getName(0)).normalize();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String readLocalPackText(String url) {
+        Path p = localPackFileOf(url);
+        if (p == null) return null;
+        try {
+            return new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void writeLocalPackFiles(Path tmp, byte[] bytes, String fileName) throws Exception {
+        try (ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(bytes))) {
+            ZipEntry ze;
+            int count = 0;
+            long total = 0;
+            byte[] buf = new byte[16384];
+            while ((ze = zin.getNextEntry()) != null) {
+                String name = ze.getName() == null ? "" : ze.getName().replace('\\', '/');
+                if (ze.isDirectory() || name.isEmpty()) continue;
+                if (name.startsWith("__MACOSX/") || name.endsWith("/.DS_Store") || ".DS_Store".equals(name)) continue;
+                if (name.startsWith("/") || name.matches("^[A-Za-z]:.*") || name.contains("\u0000")) {
+                    throw new IOException("压缩包包含非法路径：" + name);
+                }
+                Path out = tmp.resolve(name).normalize();
+                if (!out.startsWith(tmp)) throw new IOException("压缩包包含越界路径：" + name);
+                Files.createDirectories(out.getParent());
+                try (OutputStream os = Files.newOutputStream(out)) {
+                    int n;
+                    while ((n = zin.read(buf)) != -1) {
+                        total += n;
+                        if (total > LOCAL_PACK_MAX_EXTRACT) {
+                            throw new IOException("压缩包解压后太大（上限 " + (LOCAL_PACK_MAX_EXTRACT / 1024 / 1024) + " MB）");
+                        }
+                        os.write(buf, 0, n);
+                    }
+                }
+                count++;
+                if (count > LOCAL_PACK_MAX_FILES) throw new IOException("压缩包文件数过多（上限 " + LOCAL_PACK_MAX_FILES + "）");
+            }
+            if (count == 0) throw new IOException("压缩包是空的");
+        }
+    }
+
+    private static void deleteTree(Path p) {
+        if (p == null || !Files.exists(p)) return;
+        try {
+            Files.walk(p)
+                    .sorted(Comparator.reverseOrder())
+                    .forEach(x -> {
+                        try {
+                            Files.deleteIfExists(x);
+                        } catch (Exception ignored) {
+                        }
+                    });
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static JSONArray scanLocalPackEntries(Path packRoot) {
+        final List<JSONObject> found = new ArrayList<>();
+        try (java.util.stream.Stream<Path> st = Files.walk(packRoot)) {
+            st.filter(Files::isRegularFile).forEach(p -> {
+                String name = p.getFileName().toString();
+                if (name.startsWith(".")) return;
+                String low = name.toLowerCase(Locale.ROOT);
+                if (!low.endsWith(".json") && !low.endsWith(".txt")) return;
+                try {
+                    if (Files.size(p) > 8L * 1024 * 1024) return;
+                    String raw = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+                    JSONObject doc = parseJsonLooseRaw(raw);
+                    if (doc == null) return;
+                    JSONArray sites = doc.optJSONArray("sites");
+                    JSONArray urls = doc.optJSONArray("urls");
+                    if (sites == null && (urls == null || urls.length() == 0)) return;
+                    String rel = packRoot.relativize(p).toString().replace('\\', '/');
+                    JSONObject e = new JSONObject();
+                    e.put("name", rel);
+                    e.put("url", p.toUri().toString());
+                    e.put("kind", urls != null && urls.length() > 0 ? "urls" : "sites");
+                    if (sites != null) e.put("sites", sites.length());
+                    if (urls != null) e.put("repos", urls.length());
+                    String base = name.toLowerCase(Locale.ROOT);
+                    int prio = 3;
+                    if ("config.all.json".equals(base) || "config.json".equals(base) || "config.sites.json".equals(base)) prio = 0;
+                    else if (base.contains("config") || base.contains("本地仓") || base.contains("仓库") || base.startsWith("py") || base.startsWith("js")) prio = 1;
+                    e.put("_prio", prio);
+                    e.put("_depth", rel.isEmpty() ? 0 : rel.split("/").length);
+                    e.put("_size", Files.size(p));
+                    found.add(e);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+        found.sort((a, b) -> {
+            int c = Integer.compare(a.optInt("_prio", 9), b.optInt("_prio", 9));
+            if (c != 0) return c;
+            c = Integer.compare(a.optInt("_depth", 99), b.optInt("_depth", 99));
+            if (c != 0) return c;
+            int an = a.optInt("sites", 0) + a.optInt("repos", 0);
+            int bn = b.optInt("sites", 0) + b.optInt("repos", 0);
+            c = Integer.compare(bn, an);
+            if (c != 0) return c;
+            return a.optString("name", "").compareToIgnoreCase(b.optString("name", ""));
+        });
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < found.size() && i < 80; i++) {
+            JSONObject e = found.get(i);
+            e.remove("_prio");
+            e.remove("_depth");
+            e.remove("_size");
+            out.put(e);
+        }
+        return out;
+    }
+
+    /**
+     * 单个 .js/.mjs/.py 脚本自动补一份最小入口配置。
+     *
+     * 用户经常只拿到一个脚本文件；这里不改脚本本身，只在包目录生成一份
+     * 单站配置把脚本接进现有预览/导入流程。带同目录依赖的仍应打 ZIP。
+     */
+    private static boolean writeSingleScriptEntryConfig(Path dir, String fileName, String packId) {
+        String low = fileName.toLowerCase(Locale.ROOT);
+        String ext = low.endsWith(".js") ? ".js"
+                : low.endsWith(".mjs") ? ".mjs"
+                : low.endsWith(".py") ? ".py" : "";
+        if (ext.isEmpty()) return false;
+        try {
+            String stem = fileName.substring(0, fileName.length() - ext.length()).trim();
+            if (stem.isEmpty()) stem = "本地脚本";
+            String keyPart = packId.startsWith("lp_") ? packId.substring(3) : packId;
+            if (keyPart.length() > 8) keyPart = keyPart.substring(0, 8);
+            String keyStem = stem.replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("_+", "_");
+            if (keyStem.isEmpty() || "_".equals(keyStem)) keyStem = "script";
+            JSONObject site = new JSONObject();
+            site.put("key", "local_" + keyPart + "_" + keyStem);
+            site.put("name", stem);
+            site.put("type", 3);
+            site.put("api", "./" + fileName);
+            site.put("searchable", 1);
+            site.put("filterable", 1);
+            JSONArray sites = new JSONArray();
+            sites.put(site);
+            JSONObject doc = new JSONObject();
+            doc.put("sites", sites);
+            String entryStem = stem.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_").trim();
+            if (entryStem.isEmpty()) entryStem = "local";
+            Path entry = dir.resolve(entryStem + ".config.json").normalize();
+            if (!entry.startsWith(dir)) return false;
+            Files.write(entry, doc.toString(2).getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (Throwable t) {
+            System.out.println("[local-pack] single script config failed: " + t);
+            return false;
+        }
+    }
+
+    private static void handleLocalPackUpload(HttpExchange ex) throws Exception {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            sendJson(ex, 405, "{\"code\":-1,\"msg\":\"method not allowed\"}");
+            return;
+        }
+        String fileName = safeLocalPackName(query(ex).get("name"));
+        byte[] bytes;
+        try {
+            bytes = readLimited(ex.getRequestBody(), LOCAL_PACK_MAX_UPLOAD);
+        } catch (Exception e) {
+            sendJson(ex, 413, new JSONObject().put("ok", false).put("msg", String.valueOf(e.getMessage())).toString());
+            return;
+        }
+        if (bytes.length == 0) {
+            sendJson(ex, 400, "{\"ok\":false,\"msg\":\"文件为空\"}");
+            return;
+        }
+        boolean zip = fileName.toLowerCase(Locale.ROOT).endsWith(".zip")
+                || (bytes.length > 3 && bytes[0] == 'P' && bytes[1] == 'K');
+        String hash = zip ? sha256Hex(bytes) : sha256Hex(fileName, bytes);
+        if (hash.isEmpty()) hash = Integer.toHexString(Arrays.hashCode(bytes));
+        String packId = "lp_" + hash.substring(0, Math.min(16, hash.length()));
+        Path root = localPacksRoot();
+        Path finalDir = root.resolve(packId).normalize();
+        Path tmp = root.resolve(".tmp-" + UUID.randomUUID());
+        try {
+            Files.createDirectories(tmp);
+            if (zip) {
+                writeLocalPackFiles(tmp, bytes, fileName);
+                Files.write(tmp.resolve(".meow-local-pack.json"),
+                        new JSONObject().put("name", fileName).put("packId", packId).toString()
+                                .getBytes(StandardCharsets.UTF_8));
+            } else {
+                Files.write(tmp.resolve(safeLocalPackName(fileName)), bytes);
+            }
+            if (!Files.exists(finalDir)) {
+                try {
+                    Files.move(tmp, finalDir, StandardCopyOption.ATOMIC_MOVE);
+                } catch (Exception ae) {
+                    Files.move(tmp, finalDir, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } else {
+                deleteTree(tmp);
+            }
+            JSONArray entries = scanLocalPackEntries(finalDir);
+            if (entries.length() == 0 && !zip) {
+                if (writeSingleScriptEntryConfig(finalDir, fileName, packId)) {
+                    entries = scanLocalPackEntries(finalDir);
+                }
+            }
+            if (entries.length() == 0) {
+                sendJson(ex, 200, new JSONObject().put("ok", false)
+                        .put("msg", "没有找到可用配置：需要包含 sites 或 urls 的 JSON/TXT 文件，或单个 JS/PY 脚本").toString());
+                return;
+            }
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("packId", packId);
+            out.put("fileName", fileName);
+            out.put("entries", entries);
+            sendJson(ex, 200, out.toString());
+        } catch (Exception e) {
+            deleteTree(tmp);
+            sendJson(ex, 400, new JSONObject().put("ok", false)
+                    .put("msg", "本地包处理失败：" + String.valueOf(e.getMessage())).toString());
+        }
+    }
+
+    /**
+     * 把本地源包里的 clan://、设备本地 file:///TVBox/... 引用归一到包内实际文件。
+     * 返回 file:// URI；找不到时原样保留，交给后续校验/运行时报明确错误。
+     */
+    private static String rewriteLocalPackRefString(String value, Path packRoot, Path entryFile) {
+        if (value == null) return null;
+        String original = value;
+        String s = value.trim();
+        if (s.isEmpty()) return original;
+        String suffix = "";
+        int md5i = s.toLowerCase(Locale.ROOT).indexOf(";md5;");
+        if (md5i > 0) {
+            suffix = s.substring(md5i);
+            s = s.substring(0, md5i).trim();
+        }
+        String lower = s.toLowerCase(Locale.ROOT);
+        boolean clan = lower.startsWith("clan://");
+        boolean file = lower.startsWith("file://");
+        boolean devicePath = s.startsWith("/") && (s.contains("/TVBox/") || s.startsWith("/TVBox/")
+                || s.startsWith("/storage/") || s.startsWith("/sdcard/") || s.startsWith("/emulated/"));
+        if (!clan && !file && !devicePath) return original;
+        if (file) {
+            try {
+                Path p = Paths.get(URI.create(s)).toAbsolutePath().normalize();
+                if (p.startsWith(packRoot) && Files.isRegularFile(p)) return p.toUri().toString() + suffix;
+            } catch (Throwable ignored) {
+            }
+        }
+        List<String> segs = new ArrayList<>();
+        String rawPath;
+        if (clan) {
+            rawPath = s.substring("clan://".length());
+            int q = rawPath.indexOf('?');
+            if (q >= 0) rawPath = rawPath.substring(0, q);
+            if (rawPath.startsWith("localhost/") || rawPath.startsWith("localhost")) {
+                rawPath = rawPath.length() > "localhost".length() ? rawPath.substring("localhost".length()) : "";
+            }
+        } else if (file) {
+            try {
+                rawPath = Paths.get(URI.create(s)).toString().replace('\\', '/');
+            } catch (Throwable t) {
+                rawPath = s.substring("file://".length());
+            }
+        } else {
+            rawPath = s;
+        }
+        try {
+            rawPath = URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8");
+        } catch (Throwable ignored) {
+        }
+        rawPath = rawPath.replace('\\', '/');
+        for (String seg : rawPath.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) {
+                if (!segs.isEmpty()) segs.remove(segs.size() - 1);
+                continue;
+            }
+            segs.add(seg);
+        }
+        if (segs.isEmpty()) return original;
+        for (int i = 0; i < segs.size(); i++) {
+            StringBuilder rel = new StringBuilder();
+            for (int j = i; j < segs.size(); j++) {
+                if (rel.length() > 0) rel.append('/');
+                rel.append(segs.get(j));
+            }
+            try {
+                Path cand = packRoot.resolve(rel.toString()).normalize();
+                if (!cand.startsWith(packRoot) || !Files.isRegularFile(cand)) continue;
+                return cand.toUri().toString() + suffix;
+            } catch (Throwable ignored) {
+            }
+        }
+        return original;
+    }
+
+    private static void rewriteLocalPackRefs(Object node, Path packRoot, Path entryFile) throws Exception {
+        if (node == null || node == JSONObject.NULL) return;
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            List<String> keys = new ArrayList<>();
+            java.util.Iterator<String> it = obj.keys();
+            while (it.hasNext()) keys.add(it.next());
+            for (String k : keys) {
+                Object v = obj.opt(k);
+                if (v instanceof String) {
+                    String fixed = rewriteLocalPackRefString((String) v, packRoot, entryFile);
+                    if (!fixed.equals(v)) obj.put(k, fixed);
+                } else if (v != null && v != JSONObject.NULL) {
+                    rewriteLocalPackRefs(v, packRoot, entryFile);
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                Object v = arr.opt(i);
+                if (v instanceof String) {
+                    String fixed = rewriteLocalPackRefString((String) v, packRoot, entryFile);
+                    if (!fixed.equals(v)) arr.put(i, fixed);
+                } else if (v != null && v != JSONObject.NULL) {
+                    rewriteLocalPackRefs(v, packRoot, entryFile);
+                }
+            }
+        }
+    }
+
+    /** 相对引用补全；本地包内如果相对配置目录的路径不存在，再按包根目录后缀兜底。 */
+    private static String resolveLocalPackRef(String configBase, String value) {
+        if (configBase == null || !configBase.startsWith("file://") || value == null) {
+            return resolveUrl(configBase, value);
+        }
+        String raw = value.trim();
+        String suffix = "";
+        int md5i = raw.toLowerCase(Locale.ROOT).indexOf(";md5;");
+        if (md5i > 0) {
+            suffix = raw.substring(md5i);
+            raw = raw.substring(0, md5i).trim();
+        }
+        String direct = resolveUrl(configBase, raw) + suffix;
+        if (localPackFileOf(resolveUrl(configBase, raw)) != null) return direct;
+        Path packRoot = localPackRootOfUrl(configBase);
+        if (packRoot == null) return direct;
+        int q = raw.indexOf('?');
+        if (q >= 0) raw = raw.substring(0, q);
+        raw = raw.replace('\\', '/');
+        List<String> segs = new ArrayList<>();
+        for (String seg : raw.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) {
+                if (!segs.isEmpty()) segs.remove(segs.size() - 1);
+                continue;
+            }
+            segs.add(seg);
+        }
+        for (int i = 0; i < segs.size(); i++) {
+            StringBuilder rel = new StringBuilder();
+            for (int j = i; j < segs.size(); j++) {
+                if (rel.length() > 0) rel.append('/');
+                rel.append(segs.get(j));
+            }
+            try {
+                Path cand = packRoot.resolve(rel.toString()).normalize();
+                if (cand.startsWith(packRoot) && Files.isRegularFile(cand)) return cand.toUri().toString() + suffix;
+            } catch (Throwable ignored) {
+            }
+        }
+        return direct;
+    }
+
+    /** 本地包解析入口：与在线配置走同一 parseJsonLoose，只额外做本地引用归一。 */
+    private static JSONObject parseConfigDoc(String raw, String baseUrl) throws Exception {
+        JSONObject doc = parseJsonLoose(raw, baseUrl);
+        if (doc != null && isLocalPackUrl(baseUrl)) {
+            Path entryFile = localPackFileOf(baseUrl);
+            Path packRoot = localPackRootOfUrl(baseUrl);
+            if (entryFile != null && packRoot != null) {
+                rewriteLocalPackRefs(doc, packRoot, entryFile);
+                for (String k : new String[]{"spider", "spiderJvm"}) {
+                    String v = doc.optString(k, "").trim();
+                    if (!v.isEmpty() && !v.startsWith("http://") && !v.startsWith("https://")
+                            && !v.startsWith("file:") && !v.startsWith("clan://")) {
+                        String r = resolveLocalPackRef(baseUrl, v);
+                        if (localPackFileOf(r) != null) doc.put(k, r);
+                    }
+                }
+            }
+        }
+        return doc;
+    }
+
+    private static boolean isLocalPackUrl(String url) {
+        return localPackFileOf(url) != null;
+    }
+
+    private static String localPackPyRuntimeName(String url) {
+        Path p = localPackFileOf(url);
+        if (p == null) return "";
+        String low = p.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (!low.endsWith(".py")) return "";
+        try {
+            String rel = localPacksRoot().relativize(p).toString().replace('\\', '/');
+            String base = p.getFileName().toString().replaceAll("[^A-Za-z0-9._-]", "_");
+            if (base.length() > 64) base = base.substring(base.length() - 64);
+            return "lp_" + sha256Hex(rel.getBytes(StandardCharsets.UTF_8)).substring(0, 10) + "_" + base;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void materializeLocalPy(String url, String name) {
+        Path src = localPackFileOf(url);
+        if (src == null || name == null || name.isEmpty()) return;
+        try {
+            Path base = core.DataPaths.dir("py-scripts");
+            Path pyDir = base.resolve("py");
+            Files.createDirectories(pyDir);
+            // pyrt 的 PY_DIR 是 py-scripts/py；TV 的 PythonService 只扫描顶层，两处都放。
+            Files.copy(src, base.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(src, pyDir.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+        } catch (Exception e) {
+            System.out.println("[local-pack] materialize py failed: " + e);
+        }
+    }
+
     private static void handleConfigImport(HttpExchange ex) throws Exception {
         if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
             JSONObject cur = lastImport;
@@ -24560,13 +25111,14 @@ public class ApiServer {
             return;
         }
         url = url.trim();
-        url = idnUrl(url);
+        boolean localPackSource = isLocalPackUrl(url);
+        if (!localPackSource) url = idnUrl(url);
         if (url.isEmpty()) {
             sendJson(ex, 400, "{\"code\":-1,\"msg\":\"missing url\"}");
             return;
         }
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            sendJson(ex, 400, "{\"code\":-1,\"msg\":\"url must be http(s)\"}");
+        if (!localPackSource && !url.startsWith("http://") && !url.startsWith("https://")) {
+            sendJson(ex, 400, "{\"code\":-1,\"msg\":\"url must be http(s) or a managed local pack file\"}");
             return;
         }
         final boolean isMerge = "merge".equals(mode);
@@ -24626,7 +25178,7 @@ public class ApiServer {
 
         JSONObject doc;
         try {
-            doc = parseJsonLoose(raw, configBase);
+            doc = parseConfigDoc(raw, configBase);
         } catch (Exception e) {
             // 伪装文件（base64 / 前后夹注释）在这里就要给出可读原因，
             // 否则前端只能看到 JSONException 的 "End of input"。
@@ -24680,7 +25232,7 @@ public class ApiServer {
                 activeRepo = innerSmart[1];
             }
             try {
-                doc = parseJsonLoose(inner, configBase);
+                doc = parseConfigDoc(inner, configBase);
             } catch (Exception e) {
                 String why = looksLikeHtml(inner) ? HTML_CONFIG_ERROR : e.getMessage();
                 sendJson(ex, 400, "{\"code\":-1,\"msg\":" + JSONObject.quote(
@@ -24792,7 +25344,14 @@ public class ApiServer {
                 if (!api.startsWith("http") && !api.startsWith("js:") && !api.startsWith("park:")
                         && !api.startsWith("hgx:") && !api.startsWith("hpp:") && !api.startsWith("cat:")
                         && !api.startsWith("bili:")) {
-                    api = resolveUrl(configBase, api);
+                    api = localPackSource ? resolveLocalPackRef(configBase, api) : resolveUrl(configBase, api);
+                }
+                if (localPackFileOf(api) != null) {
+                    String pyName = localPackPyRuntimeName(api);
+                    if (!pyName.isEmpty()) {
+                        if (!preview) materializeLocalPy(api, pyName);
+                        api = pyName;
+                    }
                 }
             } else if (api.startsWith("node:")) {
                 // node: 是 TV 的 node 模块语法，JVM/脚本运行时都没有对应实现
@@ -24848,6 +25407,10 @@ public class ApiServer {
                 String e = ((String) ext).trim();
                 if (e.startsWith("./") || e.startsWith("../")) {
                     ext = resolveUrl(configBase, e);
+                } else if (localPackSource && !e.startsWith("http://") && !e.startsWith("https://")
+                        && !e.startsWith("file://") && !e.startsWith("js:")) {
+                    String r = resolveLocalPackRef(configBase, e);
+                    if (localPackFileOf(r) != null) ext = r;
                 }
             }
             if (ext != null && ext != JSONObject.NULL) out.put("ext", ext);
@@ -24860,6 +25423,10 @@ public class ApiServer {
                         String j = ((String) v).trim();
                         if (j.startsWith("./") || j.startsWith("../")) {
                             v = resolveUrl(configBase, j);
+                        } else if (localPackSource && !j.startsWith("http://") && !j.startsWith("https://")
+                                && !j.startsWith("file://") && !j.isEmpty()) {
+                            String r = resolveLocalPackRef(configBase, j);
+                            if (localPackFileOf(r) != null) v = r;
                         }
                     }
                     out.put(k, v);
