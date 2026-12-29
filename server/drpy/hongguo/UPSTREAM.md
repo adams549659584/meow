@@ -49,6 +49,13 @@
    - `service/stream.js`：`download()` 走 `downloadToFile`；`offlineDecrypt()` / `toPlayable()`
      改为协作式并透传 `opts.signal`；取消时清理 `.raw/.play/.part` 半成品；
      `ensureDecrypted()` 保留 `sourceOriginal` 缓存后缀与 BVC2 转码兜底的四项 opts 透传。
+4. 播放弹幕（2026-12-29 补登记，同步上游时必须保留）：
+   - `service/client.js`：`fetchDanmakuWindow` / `parseDanmakuWindow` / `fetchAllDanmaku`
+     调用红果播放评论接口（`comment_type=20`）并按时间窗拼出整集弹幕；
+     `apiOnce` 第 6 参同时兼容上游 v1.4.8 的 host 字符串和 Meow 的
+     `{host, headers}`（弹幕需要 `lc` / `comment-source` / `server-channel` 请求头）。
+   - `../hongguo-cms.js` 的 `/hongguo/danmaku` 依赖这三个导出；同步上游整文件覆盖
+     `client.js` 后必须核对 `fetchAllDanmaku` 仍存在并跑 `hongguo-danmaku.test.mjs`。
 
 ## 怎么用
 

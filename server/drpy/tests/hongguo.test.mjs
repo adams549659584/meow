@@ -67,6 +67,10 @@ const fakeClient = {
       ],
     }
   },
+  async fetchAllDanmaku(sid, vid, durationMs) {
+    calls.push(['fetchAllDanmaku', sid, vid, durationMs])
+    return { items: [{ id: 'd1', timeMs: 1000, text: '弹幕一' }], total: 1 }
+  },
 }
 require.cache[clientPath] = { id: clientPath, filename: clientPath, loaded: true, exports: fakeClient }
 
@@ -287,7 +291,22 @@ try {
     && hAfter.json.busy.queued === 0 && maxActiveStreams <= 1,
     `aborted=${JSON.stringify(abortedVids)} maxActive=${maxActiveStreams} ${hAfter.text} drained=${drained}`)
 
-  // 10) 未命中路径交还原分发
+  // 10) 红果弹幕门面：/hongguo/danmaku 调 Client.fetchAllDanmaku 并输出标准 XML
+  const sid = '7712060374287125566'
+  const vid = '7712062930950310974'
+  const dm = await get(`/hongguo/danmaku?sid=${sid}&vid=${vid}&duration=143000`)
+  check('danmaku：门面返回 XML 与条数头',
+    dm.status === 200
+    && /application\/xml/.test(dm.headers.get('content-type') || '')
+    && dm.headers.get('x-danmaku-total') === '1'
+    && dm.text.includes('<d p="1.000,1,25,16777215,0,0,0,d1">弹幕一</d>'),
+    `${dm.status} ${dm.text.slice(0, 160)}`)
+  const dmCall = calls.filter((c) => c[0] === 'fetchAllDanmaku').pop()
+  check('danmaku：sid/vid/duration 原样传给客户端',
+    dmCall && dmCall[1] === sid && dmCall[2] === vid && dmCall[3] === 143000,
+    JSON.stringify(dmCall))
+
+  // 11) 未命中路径交还原分发
   const other = await get('/hongguo/nope')
   check('其他路径不被门面吞掉（404 透传）', other.status === 404, other.status)
 } finally {
