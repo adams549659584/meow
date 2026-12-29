@@ -2767,6 +2767,57 @@ export async function importConfig(
   })
 }
 
+export interface LocalPackEntry {
+  name: string
+  url: string
+  kind: 'sites' | 'urls' | string
+  sites?: number
+  repos?: number
+}
+
+export interface LocalPackResult {
+  ok: boolean
+  msg?: string
+  packId?: string
+  fileName?: string
+  entries?: LocalPackEntry[]
+}
+
+/** 上传用户选择的本地源包 zip/json，后端解包并返回候选配置入口（file:// URL）。 */
+export async function uploadLocalPack(file: File): Promise<LocalPackResult> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 90_000)
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' }
+    const token =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('meow.authToken') : null
+    if (token) headers['X-Meow-Token'] = token
+    const res = await fetch(
+      base() + '/api/config/local-pack?name=' + encodeURIComponent(file.name || 'local-pack.zip'),
+      {
+        method: 'POST',
+        headers,
+        body: file,
+        signal: controller.signal,
+      },
+    )
+    const text = await res.text().catch(() => '')
+    let data: any = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      /* 非 JSON 响应按错误处理 */
+    }
+    if (!res.ok) {
+      throw new Error(data?.msg || `上传本地源包失败（HTTP ${res.status}）`)
+    }
+    if (!data) throw new Error('后端返回空响应')
+    return data as LocalPackResult
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * 后台导入的进度/结果（`GET /api/config/import`）。
  *

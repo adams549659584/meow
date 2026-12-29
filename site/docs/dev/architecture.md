@@ -316,7 +316,7 @@ api 一律拼成 `csp_<key>`、type 固定 3。CatVod 客户端必须用 `/confi
 | 代理 | `GET /api/proxy/stream`、`/api/proxy/image`、`/proxy`（jar 端口探测与站点代理，不是 `/api/proxy`） |
 | 弹幕 | `GET /api/proxy/danmaku`、`/search`、`/list`、`/xml`、`/prefetch` |
 | 数据 | `POST /api/webdav`、`GET/POST /api/policy`、`GET /api/dns/resolve`、`/api/library*`、`/api/cache*`、`/api/state/*`、`GET/DELETE /api/posters` |
-| 配置 | `POST /api/config/import`、`GET/POST/DELETE /api/config/backup`、`POST /api/config/depot` |
+| 配置 | `POST /api/config/import`、`POST /api/config/local-pack`、`GET/POST/DELETE /api/config/backup`、`POST /api/config/depot` |
 | AI | `POST /api/llm/relay`（LLM 中继，`policy.llmRelay.enabled` 显式打开才生效） |
 | 投屏 | `GET /api/cast/health`、`/api/cast/base`、`/api/cast/receiver/pending`；`GET/POST /api/cast/receiver`；`GET/POST /api/cast/session`；`POST /api/cast/command`、`/api/cast/progress` |
 | 运维 | `GET /api/logs`、`/api/health/{probe,degrade,state,reset}`、`/api/scrape`、`/api/cast`、`/api/transcode` |

@@ -96,6 +96,7 @@ services:
     # hgx-state 必须可写：源自己的 KV（登录态、去重游标）落这里。
     volumes:
       - ./data/park-sources:/data/park-sources:ro
+      - ./data/local-packs:/data/local-packs:ro
       - ./data/hgx-sources:/data/hgx-sources:ro
       - ./data/hgx-state:/data/hgx-state
       - ./data/hongguo:/data/hongguo

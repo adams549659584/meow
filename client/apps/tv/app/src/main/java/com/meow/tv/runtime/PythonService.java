@@ -16,6 +16,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Python 运行时的协调者：拉起模块进程里的 PyService、探端口、把源脚本推过去。
@@ -43,6 +45,7 @@ public class PythonService extends Service {
     private Thread worker;
     /** drpy 上游（本机 QuickJS）。由 GatewayServer 通过 Intent 传进来。 */
     private volatile String drpyUpstream = "";
+    private final Map<String, String> pushedScriptSig = new ConcurrentHashMap<>();
     /** 持有绑定：解绑会让模块进程被回收，服务就没了。 */
     private android.content.ServiceConnection conn;
 
@@ -97,6 +100,8 @@ public class PythonService extends Service {
             }
             String moduleVersion = RuntimeModuleHost.pythonVersion(getApplicationContext());
             File scripts = new File(getFilesDir(), "py-scripts");
+            // 本地源包导入的 .py 落在网关数据目录 gateway/py-scripts，老目录继续兼容。
+            File gatewayScripts = new File(getFilesDir(), "gateway/py-scripts");
             if (!scripts.isDirectory() && !scripts.mkdirs() && !scripts.isDirectory()) {
                 state(false, 0, moduleVersion, "无法创建脚本目录");
                 return;
@@ -139,7 +144,8 @@ public class PythonService extends Service {
                 state(false, 0, moduleVersion, "Python 服务 25 秒内未就绪（看 logcat 的 MeowPySvc）");
                 return;
             }
-            int pushed = pushScripts(scripts, port);
+            int pushed = pushScripts(scripts, port, true) + pushScripts(gatewayScripts, port, true);
+            startScriptSyncLoop(new File[]{scripts, gatewayScripts}, port);
             android.util.Log.i(TAG, "python ready: port=" + port + ", scripts pushed=" + pushed);
             com.meow.tv.ProcessLog.append(this, "info", "py",
                     "python ready port=" + port + " scripts=" + pushed);
@@ -175,7 +181,27 @@ public class PythonService extends Service {
         return 0;
     }
 
+    private void startScriptSyncLoop(File[] dirs, int port) {
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(3000);
+                    for (File d : dirs) pushScripts(d, port, false);
+                } catch (InterruptedException ie) {
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "meow-py-script-sync");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private int pushScripts(File dir, int port) {
+        return pushScripts(dir, port, true);
+    }
+
+    private int pushScripts(File dir, int port, boolean force) {
         File[] files = dir.listFiles((d, n) -> n.endsWith(".py"));
         android.util.Log.i(TAG, "pushScripts: dir=" + dir + " isDir=" + dir.isDirectory()
                 + " found=" + (files == null ? -1 : files.length));
@@ -183,6 +209,8 @@ public class PythonService extends Service {
         int ok = 0;
         for (File f : files) {
             try {
+                String sig = f.lastModified() + ":" + f.length();
+                if (!force && sig.equals(pushedScriptSig.get(f.getName()))) continue;
                 byte[] data = new byte[(int) f.length()];
                 try (FileInputStream in = new FileInputStream(f)) {
                     int off = 0;
@@ -197,7 +225,10 @@ public class PythonService extends Service {
                 // pyrt 用 json.dumps 默认分隔符返回 `{"ok": true}`（带空格），
                 // 判 `"ok":true` 会全部算失败 —— 实测 pushed=0 的根因就是这个。
                 if (resp != null && resp.contains("\"ok\"") && !resp.contains("\"ok\": false")
-                        && !resp.contains("\"ok\":false")) ok++;
+                        && !resp.contains("\"ok\":false")) {
+                    ok++;
+                    pushedScriptSig.put(f.getName(), sig);
+                }
             } catch (Throwable t) {
                 android.util.Log.w(TAG, "push " + f.getName() + " failed: " + t);
             }

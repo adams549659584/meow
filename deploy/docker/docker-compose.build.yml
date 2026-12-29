@@ -118,6 +118,7 @@ services:
     ports:
       - "127.0.0.1:${DRPY_PORT:-30013}:9330"
     volumes:
+      - ../../data/local-packs:/data/local-packs:ro
       - ./data/hongguo:/data/hongguo
       - ./data/catnode:/data/catnode
       - ./data/bili:/data/bili

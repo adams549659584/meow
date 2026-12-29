@@ -47,6 +47,11 @@ public class TvBridge {
     static final int REQ_SPEECH_AUDIO = 0x4D31;
     static final int REQ_SPEECH_INTENT = 0x4D32;
 
+    /** 原生文件选择请求码（本地源包在 TV 遥控器上不能靠 input.click()）。 */
+    static final int REQ_PICK_FILE = 0x4D12;
+    private static final long MAX_PICK_BYTES = 64L * 1024 * 1024;
+    private volatile boolean pickFileInFlight;
+
     /**
      * 当前存活的桥实例。
      *
@@ -1317,6 +1322,129 @@ public class TvBridge {
         } else {
             b.emitSpeechResult("");
         }
+        return true;
+    }
+
+    /**
+     * 打开原生文件选择器，把用户选中的文件以 base64 JSON 回传给
+     * {@code window.__meowTvFilePicked}。
+     *
+     * <p>为什么需要原生入口：TV 遥控器的 OK 由 tv-nav 调 {@code el.click()}，
+     * WebView 认为那不是真实用户手势，页面里再 {@code input.click()} 不会触发
+     * onShowFileChooser（实测 .77 焦点框能出现但按 OK 没反应）。真实触摸/点击
+     * 仍走原来的 input 流程；这里只服务遥控器。
+     */
+    @JavascriptInterface
+    public void pickFile() {
+        if (!trustedOrigin()) {
+            emitPickFileResult("{\"ok\":false,\"error\":\"当前页面不可用\"}");
+            return;
+        }
+        if (pickFileInFlight) return;
+        pickFileInFlight = true;
+        activity.runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                activity.startActivityForResult(intent, REQ_PICK_FILE);
+            } catch (Throwable t) {
+                pickFileInFlight = false;
+                emitPickFileResult("{\"ok\":false,\"error\":\"无法打开文件选择器\"}");
+            }
+        });
+    }
+
+    private void finishPickFile(int resultCode, Intent data) {
+        pickFileInFlight = false;
+        android.net.Uri uri = null;
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            uri = data.getData();
+            if (uri == null) {
+                android.content.ClipData clip = data.getClipData();
+                if (clip != null && clip.getItemCount() > 0) uri = clip.getItemAt(0).getUri();
+            }
+        }
+        if (uri == null) {
+            emitPickFileResult("{\"ok\":false,\"cancelled\":true}");
+            return;
+        }
+        final android.net.Uri chosen = uri;
+        new Thread(() -> {
+            try {
+                String name = "local-pack";
+                long declared = -1;
+                try (android.database.Cursor c = activity.getContentResolver().query(
+                        chosen,
+                        new String[]{android.provider.OpenableColumns.DISPLAY_NAME,
+                                android.provider.OpenableColumns.SIZE},
+                        null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        int ni = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                        if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni);
+                        int si = c.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                        if (si >= 0 && !c.isNull(si)) declared = c.getLong(si);
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (declared > MAX_PICK_BYTES) throw new java.io.IOException("文件过大，最大支持 64MB");
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                try (java.io.InputStream in = activity.getContentResolver().openInputStream(chosen)) {
+                    if (in == null) throw new java.io.IOException("无法读取文件");
+                    byte[] buf = new byte[8192];
+                    int n;
+                    long total = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > MAX_PICK_BYTES) throw new java.io.IOException("文件过大，最大支持 64MB");
+                        out.write(buf, 0, n);
+                    }
+                }
+                String mime = "";
+                try {
+                    String m = activity.getContentResolver().getType(chosen);
+                    if (m != null) mime = m;
+                } catch (Throwable ignored) {
+                }
+                JSONObject obj = new JSONObject();
+                obj.put("ok", true);
+                obj.put("name", name == null || name.isEmpty() ? "local-pack" : name);
+                obj.put("mime", mime);
+                obj.put("size", out.size());
+                obj.put("data", android.util.Base64.encodeToString(
+                        out.toByteArray(), android.util.Base64.NO_WRAP));
+                emitPickFileResult(obj.toString());
+            } catch (Throwable t) {
+                try {
+                    JSONObject obj = new JSONObject();
+                    obj.put("ok", false);
+                    obj.put("error", t.getMessage() == null ? "读取文件失败" : t.getMessage());
+                    emitPickFileResult(obj.toString());
+                } catch (Throwable ignored) {
+                    emitPickFileResult("{\"ok\":false,\"error\":\"读取文件失败\"}");
+                }
+            }
+        }, "meow-pick-file").start();
+    }
+
+    private void emitPickFileResult(String json) {
+        final String value = json == null ? "{\"ok\":false}" : json;
+        activity.runOnUiThread(() -> {
+            try {
+                android.webkit.WebView w = webView;
+                if (w == null) return;
+                String js = "(function(){var f=window.__meowTvFilePicked;"
+                        + "if(typeof f==='function')f(" + JSONObject.quote(value) + ");})()";
+                w.evaluateJavascript(js, null);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    static boolean handlePickFileActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQ_PICK_FILE) return false;
+        TvBridge b = sInstance;
+        if (b != null) b.finishPickFile(resultCode, data);
         return true;
     }
 

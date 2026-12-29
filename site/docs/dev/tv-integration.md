@@ -198,6 +198,9 @@ jar 地址自动变成 `http://10.0.2.2:9979/spider-latest.jar;md5;…`——不
   （清旧 loader、失效类缓存、重建 `SITE_JAR`）
 - TV 设置页「本机执行」只负责启动 / 重启 / 停用网关与刷新状态，配置导入统一走「搜索与源」；
   旧的 `meowTv.importLocalConfig` 端上快捷导入入口已移除。
+- 「选本地包」在 TV 上走原生文件选择桥 `TvBridge.pickFile()`（`MainActivity.onActivityResult`
+  读取文件后回传，前端再构造 `File` 走同一个 `/api/config/local-pack`），不依赖
+  `input.click()`（Android WebView 里合成 click 不算真实用户手势，打不开选择器）。
 - 替换导入整表替换 `sites`，不再只增不减；`_bundledSites` 存内置兜底站，同样由配置投影
 
 ### 3.4 jar 字段的读取顺序

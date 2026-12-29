@@ -68,7 +68,7 @@ X-Meow-Token: <token>               （可选；写操作）
 ```
 
 - 令牌来源：`MEOW_AUTH_TOKEN` 优先，其次 `policy.authToken`；两处都空 = 关闭。
-- **GET/HEAD/OPTIONS 永不拦**；写端点（state、config/import、lives、policy、webdav、
+- **GET/HEAD/OPTIONS 永不拦**；写端点（state、config/import、config/local-pack、lives、policy、webdav、
   library、cache、health 写、transcode、logs、posters、scrape、search/cache、
   llm/relay、cast）需要令牌，也接受 `?token=`。
   缺失/不匹配 → `401 {"code":-1,"msg":"unauthorized: X-Meow-Token required"}`。
@@ -209,6 +209,20 @@ Cache-Control: no-store, no-cache, must-revalidate
  "dryRun":false,"replaceSpider":false,"proxies":["http://127.0.0.1:7890"]}
 ```
 
+**本地源包上传**（前端用到「选本地包」时先调）：
+
+```json
+POST /api/config/local-pack?name=<URL编码文件名>
+Content-Type: application/octet-stream
+<ZIP / JSON / TXT / 单个 JS、MJS、PY 原始字节>
+```
+
+成功返回 `{"ok":true,"packId":"lp_…","fileName":"…","entries":[{"name":"config.all.json",
+"url":"file:///…/data/local-packs/lp_…/config.all.json","kind":"sites","sites":136}]}`。
+`entries[].url` 直接作为 `url` 传给本节 `POST /api/config/import`，后续 `dryRun` / `mode` /
+`onConflict` / `backup` 完全沿用。上传上限 64 MB；错误返回 `{"ok":false,"msg":"…"}`（400 / 413）；
+`url` 只额外接受 `data/local-packs` 内的受管 `file://`，其他 `file://` / 相对路径仍返回 400。
+
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `mode` | `replace` | `merge` 保留现有站点再并入 |
@@ -235,7 +249,7 @@ Cache-Control: no-store, no-cache, must-revalidate
   `dryRun` / diff / backup 语义完全一致；这类入口不是 JSON，`index.js` 不能当配置地址。
 
 `GET` 回最近一次摘要；从未导入 → `{"ok":true,"imported":false}`。
-坏 JSON / 缺 url / 非 http(s) → 400；拉取失败 / 非 JSON → 502；猫源下载 / MD5 校验 /
+坏 JSON / 缺 url / 既非 http(s) 也非受管 `file://` → 400；拉取失败 / 非 JSON → 502；猫源下载 / MD5 校验 /
 bundle 启动失败按同一错误信封返回可读原因（不会写入半截配置）。
 
 ### 2.8 `POST /api/config/depot`（多仓探测）与 `GET`（缓存）
@@ -687,7 +701,7 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 |---|---|---|
 | 系统 | GET | `/api/health`、`/api/sites`、`/api/config`、`/config.json`、`/spider-latest.jar` |
 | 系统 | GET/POST | `/api/policy`、`/api/config/import` |
-| 系统 | POST | `/api/config/depot` |
+| 系统 | POST | `/api/config/local-pack`、`/api/config/depot` |
 | 系统 | GET/POST/DELETE | `/api/config/backup` |
 | 系统 | GET/DELETE | `/api/logs`、`/api/posters` |
 | 内容 | POST | `/api/{site}/{home\|category\|detail\|search\|play\|live\|action}`、`/api/search` |
