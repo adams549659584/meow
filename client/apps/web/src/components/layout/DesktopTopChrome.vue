@@ -21,7 +21,7 @@ import { beginWindowDrag } from '@/composables/useWindowDrag'
     aria-hidden="true"
     @pointerdown="beginWindowDrag"
   />
-  <div class="group fixed left-2 top-2 z-[210] h-9 w-24">
+  <div class="desktop-top-chrome-winctl group fixed left-2 top-2 z-[210] h-9 w-24">
     <div
       class="flex w-fit opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
     >
@@ -29,3 +29,10 @@ import { beginWindowDrag } from '@/composables/useWindowDrag'
     </div>
   </div>
 </template>
+
+<style>
+/* 置顶小窗：只保留右上角「退出小窗」，隐藏左上角红绿灯（避免和退出小窗重复、占地/误触） */
+html[data-mini='1'] .desktop-top-chrome-winctl {
+  display: none;
+}
+</style>

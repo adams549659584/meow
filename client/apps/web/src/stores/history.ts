@@ -466,10 +466,20 @@ export function removeFreshHistoryVisit(site: string, vodId: string, maxAgeMs = 
   return true
 }
 
-export function removeHistory(site: string, vodId: string) {
-  if (!canRecord()) return
+export function removeHistory(
+  site: string,
+  vodId: string,
+  opts: { force?: boolean; localOnly?: boolean } = {},
+) {
+  if (!opts.force && !canRecord()) return
   deleteWatchSnapshot(site, vodId)
-  persist(listHistory().filter((x) => !(x.site === site && x.vod_id === vodId)))
+  const next = listHistory().filter((x) => !(x.site === site && x.vod_id === vodId))
+  if (opts.localOnly) {
+    // 私密条目的清理只在本机进行，不能把站点|影片ID 作为墓碑送进跨端同步
+    persist(next, { notify: false })
+    return
+  }
+  persist(next)
   // 只删本地的话，下一次启动的并集合并又会把它拉回来
   queueTombstone(site, vodId)
   void flushHistoryTombstones()

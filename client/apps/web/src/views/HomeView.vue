@@ -18,6 +18,7 @@ import {
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import { useAppStore } from '@/stores/app'
 import { pushHistory, listHistory, type HistoryItem } from '@/stores/history'
+import { isPrivate } from '@/stores/privacy'
 import { getWatchSnapshot, snapshotMatchesEpisode, type WatchSnapshot } from '@/stores/watchSnapshot'
 import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
@@ -194,6 +195,7 @@ const resumeAll = ref<HistoryItem[]>([])
 function refreshResume(): void {
   const since = Date.now() - RESUME_WINDOW_MS
   resumeAll.value = listHistory()
+    .filter((h) => !isPrivate(h.site, h.vod_id))
     .filter((h) => (h.ep_at || h.at || 0) >= since)
     .filter((h) => typeof h.pos === 'number' && h.pos > RESUME_MIN_POS)
     .filter((h) => !h.dur || h.dur - (h.pos || 0) > RESUME_TAIL)
@@ -471,6 +473,7 @@ onMounted(() => {
   window.setTimeout(() => (heroImgOn.value = true), 250)
   window.addEventListener('focus', refreshResume)
   window.addEventListener('meow:history-changed', refreshResume)
+  window.addEventListener('meow:privacy-changed', refreshResume)
   window.addEventListener('meow:prefs', onPrefsChanged)
   /*
    * 后端恢复后自己把首页拉起来。
@@ -503,6 +506,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('meow:home-refresh', onHomeRefresh)
   window.removeEventListener('focus', refreshResume)
   window.removeEventListener('meow:history-changed', refreshResume)
+  window.removeEventListener('meow:privacy-changed', refreshResume)
   window.removeEventListener('meow:prefs', onPrefsChanged)
   window.removeEventListener('meow:backend-online', onBackendOnline)
   window.removeEventListener('online', onDeviceOnline)

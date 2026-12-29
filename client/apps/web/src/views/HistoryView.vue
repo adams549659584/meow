@@ -17,7 +17,8 @@ import { confirmDialog } from '@/composables/useConfirm'
 import { isScoreRemarks } from '@/utils/remarks'
 import { groupByDay } from '@/utils/historyGroup'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
-import { isPrivate } from '@/stores/privacy'
+import { isPrivate, privacyPinSet, togglePrivate } from '@/stores/privacy'
+import { showToast } from '@/stores/toast'
 
 /**
  * `embedded`：被「我的」页当成一个分区渲染（2026-11-12）。
@@ -403,6 +404,13 @@ function clock(s: number): string {
   return h > 0 ? `${h}:${p(m)}:${p(sec)}` : `${m}:${p(sec)}`
 }
 
+/** 从历史卡片直接设为私密：条目移入私密历史（同片收藏也一起隐藏） */
+function makePrivate(it: HistoryItem) {
+  togglePrivate(it.site, it.vod_id, true)
+  items.value = listHistory()
+  showToast('已移入私密空间')
+}
+
 async function drop(it: HistoryItem, ev: Event) {
   ev.stopPropagation()
   /*
@@ -474,6 +482,7 @@ onMounted(() => {
           hint: '换线路 / 选集',
           run: () => router.push({ name: 'detail', params: { site: it.site, id: it.vod_id } }),
         },
+        { label: '设为私密', hint: '仅本机可见', run: () => makePrivate(it) },
         {
           label: '从历史中移除',
           run: () => {
@@ -510,16 +519,32 @@ onBeforeUnmount(() => {
       <div v-if="!props.embedded">
         <h1 class="text-xl font-semibold max-sm:text-lg">观看历史</h1>
         <p class="mt-1 text-xs text-ink-3 max-sm:mt-0.5 max-sm:text-[11px]">
-          本地保存最近 {{ visibleItems.length }} 条 · 点封面继续播放 · 右上角可移除
+          本地保存最近 {{ visibleItems.length }} 条 · 点封面继续播放 · 可设为私密 · 右上角可移除
         </p>
       </div>
-      <button
-        v-if="!isEmpty"
-        class="ml-auto shrink-0 whitespace-nowrap rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-hot/15 hover:text-hot max-sm:px-3.5 max-sm:py-2"
-        @click="clearAll"
-      >
-        清空
-      </button>
+      <div class="ml-auto flex shrink-0 items-center gap-1.5">
+        <button
+          v-if="privacyPinSet"
+          type="button"
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-card px-2 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink max-sm:px-2 max-sm:py-2"
+          title="打开私密空间（需 PIN）"
+          aria-label="打开私密空间"
+          @click="router.push({ name: 'privateSpace' })"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+          <span class="max-sm:hidden">私密空间</span>
+        </button>
+        <button
+          v-if="!isEmpty"
+          class="shrink-0 whitespace-nowrap rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-hot/15 hover:text-hot max-sm:px-3.5 max-sm:py-2"
+          @click="clearAll"
+        >
+          清空
+        </button>
+      </div>
     </div>
 
     <!--
@@ -631,6 +656,15 @@ onBeforeUnmount(() => {
       <div class="text-3xl opacity-40">🕘</div>
       <p class="mt-3 text-sm text-ink-2">还没有观看记录</p>
       <p class="mt-1 text-xs text-ink-3">在首页点开任意影片就会记在这里</p>
+      <p v-if="privacyPinSet" class="mt-2 text-xs text-ink-3">
+        已设为私密的历史只在
+        <button
+          type="button"
+          class="text-accent underline-offset-2 hover:underline"
+          @click="router.push({ name: 'privateSpace' })"
+        >私密空间</button>
+        显示
+      </p>
       <RouterLink
         to="/"
         class="mt-5 inline-block rounded-md bg-card px-4 py-2 text-sm hover:bg-card-hover"
@@ -728,8 +762,16 @@ onBeforeUnmount(() => {
           {{ progressText(it) }}
         </p>
         <!-- 日期已经在分组标题里了，这里只留时间，避免同一行重复说两遍日期 -->
-        <p class="mt-0.5 truncate text-[11px] text-ink-3 max-sm:text-[10px]">
-          {{ siteNameOf(it.site, it.siteName) }} · {{ fmtTime(it.at) }}
+        <p class="mt-0.5 flex items-center gap-1 text-[11px] text-ink-3 max-sm:text-[10px]">
+          <span class="min-w-0 flex-1 truncate">{{ siteNameOf(it.site, it.siteName) }} · {{ fmtTime(it.at) }}</span>
+          <button
+            type="button"
+            tabindex="-1"
+            data-tv-skip
+            class="pointer-events-auto relative z-20 shrink-0 rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:text-accent active:text-accent"
+            title="设为私密（仅本机可见，不跨端同步）"
+            @click.stop="makePrivate(it)"
+          >设为私密</button>
         </p>
         </div>
         <button

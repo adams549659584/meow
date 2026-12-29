@@ -138,3 +138,20 @@ export function clearPrivacyPin(): void {
     sessionStorage.removeItem(SESSION_KEY)
   } catch { /* ignore */ }
 }
+
+/**
+ * 忘记 PIN / 清除 PIN：同时撤掉私密标记，条目回到普通收藏/历史。
+ *
+ * <p>只删 PIN 哈希会留下永远被 isPrivate() 隐藏的孤儿条目（锁屏页又进不去），
+ * 所以清除 Pin 时一起把 FLAG_KEY 清掉；不做内容加密，本来也不存在找回原 PIN。
+ */
+export function resetPrivacy(): void {
+  clearPrivacyPin()
+  privacyFlags.value = {}
+  try {
+    localStorage.removeItem(FLAG_KEY)
+  } catch { /* ignore */ }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('meow:privacy-changed'))
+  }
+}

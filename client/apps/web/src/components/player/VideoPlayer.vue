@@ -4379,10 +4379,10 @@ function toggle() {
     v.pause()
   } else {
     /*
-     * 刚暂停不到 0.9s 的"play 请求"几乎都是迟到 click 造成的重复动作
-     * （真机：双击暂停后立刻被播回去）。真要恢复，再点一次即可。
+     * 刚暂停不到 0.9s 的"play 请求"几乎都是 iOS WKWebView 迟到 click 造成的重复动作
+     * （真机：双击暂停后立刻被播回去）。PC/Web 暂停后立刻点播放是正常操作，不拦。
      */
-    if (userPausedAt && Date.now() - userPausedAt < 900) {
+    if (isIosShell() && userPausedAt && Date.now() - userPausedAt < 900) {
       bgLog('toggle→play ignored (pause <900ms ago)')
       return
     }
@@ -4511,7 +4511,9 @@ let ignoreClicksUntil = 0
 let overlayGuardUntil = 0
 
 function onPauseOverlayClick() {
-  if (Date.now() < overlayGuardUntil) {
+  // iOS WKWebView 才需要防“双击暂停后迟到的 click 又把播放点回去”；
+  // PC 用户暂停后立刻点中央播放键是正常操作，不能被 2.5s 静默期吞掉。
+  if (isIosShell() && Date.now() < overlayGuardUntil) {
     bgLog(`overlay play click ignored left=${overlayGuardUntil - Date.now()}ms`)
     return
   }
@@ -11665,7 +11667,9 @@ defineExpose({
         showCtrl ? 'opacity-100' : 'pointer-events-none invisible opacity-0',
         isDesktopShell() ? 'pl-24' : 'pl-4 sm:pl-5',
       ]"
-      :style="isTouch ? { paddingTop: 'calc(env(safe-area-inset-top) + 0.75rem)' } : undefined"
+      :style="miniMode
+        ? { padding: '0.5rem 6rem 0.5rem 0.75rem' }
+        : isTouch ? { paddingTop: 'calc(env(safe-area-inset-top) + 0.75rem)' } : undefined"
     >
       <!--
         ★ TV 上不给返回按钮（用户要求，2026-11-02）。
@@ -11677,6 +11681,7 @@ defineExpose({
       -->
       <button
         v-if="showBackButton"
+        v-show="!miniMode"
         class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 transition hover:bg-white/20"
         aria-label="返回"
         @click="leavePlayback()"
@@ -11697,7 +11702,7 @@ defineExpose({
           「弹幕 0 条 看不见」）。遮罩已改成带平台段的 .meow-ctrl-mask-top，
           两边一起才把对比度拉回 ≈4:1。
         -->
-        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-2">
+        <div v-if="!miniMode" class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-2">
           <template v-if="dmEmpty && !dmLoading">
             <span class="text-amber-400/90">弹幕加载失败，30 秒后自动重试</span>
             <button
@@ -11733,12 +11738,35 @@ defineExpose({
           </template>
         </div>
       </div>
+      <!-- 无痕播放：右上角快捷开关（投屏左侧）；小窗/电视不放这里，避免挤占顶部和抢遥控器焦点 -->
+      <button
+        v-if="!miniMode && !isTvEnv()"
+        data-tv-incognito
+        class="relative grid h-9 w-9 shrink-0 place-items-center rounded-full transition"
+        :class="incognito ? 'bg-accent/20 text-accent ring-1 ring-accent/50' : 'bg-white/10 text-ink hover:bg-white/20'"
+        :aria-label="incognito ? '无痕播放已开启，点击关闭' : '开启无痕播放'"
+        :aria-pressed="incognito"
+        :title="incognito ? '无痕播放已开启（不记录历史与进度）' : '开启无痕播放（不记录历史与进度）'"
+        @click.stop="toggleIncognitoMode()"
+      >
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 3l18 18" />
+          <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+          <path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c4.5 0 8.3 2.8 10 7a11.6 11.6 0 0 1-3.2 4.4" />
+          <path d="M6.2 6.2A11.7 11.7 0 0 0 2 12c1.7 4.2 5.5 7 10 7 1.1 0 2.2-.2 3.2-.5" />
+        </svg>
+        <span
+          v-if="incognito"
+          class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent ring-2 ring-black/50"
+        />
+      </button>
       <!-- 投屏：右上角一级入口（与左上返回同一顶栏；不挤底栏）
            ★ 不可用时不渲染（2026-11-20 用户定）：留一个灰按钮只会成为
              tv-nav 初始落点的第一个可聚焦元素 —— 遥控器按 OK 落在一颗
              按了只弹"不能投屏"的按钮上，和当年返回键的坑一模一样。 -->
       <button
         v-if="canCast"
+        v-show="!miniMode"
         data-tv-cast
         class="relative grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 transition hover:bg-white/20"
         :class="casting ? 'text-accent' : ''"
@@ -11792,16 +11820,18 @@ defineExpose({
         </div>
         <button
           v-else
-          class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-black/45 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl transition press-lift hover:bg-black/60 hover:text-accent hover:ring-accent focus-visible:text-accent focus-visible:ring-accent sm:h-20 sm:w-20"
+          class="pointer-events-auto grid place-items-center rounded-full bg-black/45 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl transition press-lift hover:bg-black/60 hover:text-accent hover:ring-accent focus-visible:text-accent focus-visible:ring-accent"
+          :class="miniMode ? 'h-12 w-12 sm:h-14 sm:w-14' : 'h-16 w-16 sm:h-20 sm:w-20'"
           :aria-label="playing ? '暂停' : '播放'"
           @click.stop="onPauseOverlayClick"
           @dblclick.stop="onStageDblClick"
         >
-          <svg class="ml-1 h-7 w-7 sm:h-8 sm:w-8" viewBox="0 0 24 24" fill="currentColor">
+          <svg class="ml-1" :class="miniMode ? 'h-5 w-5' : 'h-7 w-7 sm:h-8 sm:w-8'" viewBox="0 0 24 24" fill="currentColor">
             <path d="M8 5v14l11-7z" />
           </svg>
         </button>
         <div
+          v-if="!miniMode"
           class="pointer-events-auto rounded-full bg-black/45 px-3 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
         >
           {{ fmt(currentTime) }} / {{ fmt(duration) }}
@@ -11817,7 +11847,7 @@ defineExpose({
         叠在一起会盖住投屏按钮的图标（2026-12-06 用户要求）。
     -->
     <div
-      v-if="prefs.showTimeBadge && duration > 0 && !errorMsg && !showCtrl"
+      v-if="prefs.showTimeBadge && !miniMode && duration > 0 && !errorMsg && !showCtrl"
       class="pointer-events-none absolute right-3 top-3 z-20 rounded-lg bg-black/45 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
     >
       {{ playing ? `${fmt(currentTime)} / ${fmt(duration)}` : clockText }}
@@ -12382,7 +12412,8 @@ defineExpose({
     >
             <!-- 进度条：悬停显示时间，按下拖动只改视觉，松手才 seek -->
       <div
-        class="group/bar relative mb-1.5 cursor-pointer pb-2 pt-5"
+        class="group/bar relative cursor-pointer"
+        :class="miniMode ? 'mb-1 pb-1 pt-0' : 'mb-1.5 pb-2 pt-5'"
         @pointerdown="onBarDown"
         @pointermove="onBarMove"
         @pointerup="onBarUp"
@@ -12394,7 +12425,7 @@ defineExpose({
           点击/拖动跳到对应时间；悬停条数并进下面的时间气泡。
         -->
         <div
-          v-if="showCtrl && prefs.danmakuHeat === 'bar' && dmHeat"
+          v-if="showCtrl && prefs.danmakuHeat === 'bar' && dmHeat && !miniMode"
           class="absolute inset-x-0 top-0 h-5 cursor-pointer overflow-hidden"
           title="点击跳到该时间"
           aria-hidden="true"
@@ -12424,7 +12455,7 @@ defineExpose({
           <div class="relative h-1.5 w-full rounded-full bg-white/20 transition-all group-hover/bar:h-2">
             <!-- 单条模式：热度压进进度条内部当底色（播放/缓冲仍在上层） -->
             <div
-              v-if="showCtrl && prefs.danmakuHeat === 'inline' && dmHeatInline"
+              v-if="showCtrl && prefs.danmakuHeat === 'inline' && dmHeatInline && !miniMode"
               class="absolute inset-0 rounded-full opacity-80"
               :style="{ backgroundImage: dmHeatInline }"
               aria-hidden="true"
@@ -12485,7 +12516,7 @@ defineExpose({
         </button>
 
         <!-- 音量：手机有实体音量键，竖屏底栏让位给全屏/更多 -->
-        <div class="hidden shrink-0 items-center gap-1.5 sm:flex">
+        <div v-if="!miniMode" class="hidden shrink-0 items-center gap-1.5 sm:flex">
           <button
             class="grid h-9 w-9 place-items-center rounded-full transition hover:bg-white/10"
             :aria-label="muted || volume === 0 ? '取消静音' : '静音'"
@@ -12516,7 +12547,7 @@ defineExpose({
         </div>
 
         <!-- 上一集 / 下一集 / 选集（单集或未知位置时不显示）。窄屏由选集面板代替 -->
-        <div v-if="canSwitch" class="hidden shrink-0 items-center gap-0.5 md:flex">
+        <div v-if="canSwitch && !miniMode" class="hidden shrink-0 items-center gap-0.5 md:flex">
           <button
             class="grid h-9 w-9 place-items-center rounded-full transition enabled:hover:bg-white/10 disabled:opacity-30"
             :disabled="!hasPrev"
@@ -12555,7 +12586,7 @@ defineExpose({
 
         <!-- 线路（紧跟选集右侧；与选集独立，单集时也能换线路） -->
         <button
-          v-if="canPickLine"
+          v-if="canPickLine && !miniMode"
           class="hidden shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20 sm:flex"
           :class="showLinePanel ? 'bg-white/20' : ''"
           title="切换线路"
@@ -12580,6 +12611,7 @@ defineExpose({
         -->
         <button
           v-if="nativeAvailable && !iosNative"
+          v-show="!miniMode"
           class="flex shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20"
           title="用原生播放器播放"
           @click.stop="emit('nativePlay')"
@@ -12610,7 +12642,7 @@ defineExpose({
           「点一下即以当前时间为准」，点了有 toast；再点一次（时间几乎相同）= 取消。
           只在这一集拿到 site+vodId 时显示，否则存不了。
         -->
-        <template v-if="site && vodId">
+        <template v-if="site && vodId && !miniMode">
           <button
             class="hidden h-7 shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] transition hover:bg-white/20 lg:flex"
             :class="marks.intro ? 'text-accent' : 'text-ink-3 hover:text-ink'"
@@ -12671,6 +12703,7 @@ defineExpose({
 
         <!-- 弹幕搜索：自动抓不到时的手动兜底，紧邻开关 -->
         <button
+          v-if="!miniMode"
           class="hidden h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 transition hover:bg-white/20 sm:grid"
           title="搜索弹幕"
           @click.stop="openDmSearch()"
@@ -12720,6 +12753,7 @@ defineExpose({
              触屏手机（竖屏/横屏）空间不够，会把「更多」挤出可视区（2026-11-17
              用户报），所以小屏触屏隐藏、收进「更多」——菜单里这两项一直都在。 -->
         <button
+          v-if="!miniMode"
           class="touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
           title="重新播放"
           aria-label="重新播放"
@@ -12731,6 +12765,7 @@ defineExpose({
           </svg>
         </button>
         <button
+          v-if="!miniMode"
           class="touch-hide hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
           title="刷新"
           aria-label="刷新"
@@ -12744,6 +12779,7 @@ defineExpose({
 
         <!-- 全屏放在「更多」左侧：底部右侧的锚是更多，全屏是最常用的高频项，紧挨着它 -->
         <button
+          v-if="!miniMode"
           class="hit-44 grid h-9 w-9 shrink-0 place-items-center rounded-full transition hover:bg-white/10 tv-hide"
           :title="isFsUi ? '退出全屏' : '全屏'"
           :aria-label="isFsUi ? '退出全屏' : '全屏'"
@@ -12799,10 +12835,9 @@ defineExpose({
         <dt class="kbd">? 或 /</dt><dd>显示本说明</dd>
         <dt class="kbd">D</dt><dd>播放信息（码率 / 缓冲 / 线路）</dd>
         <dt class="kbd">Esc</dt><dd>退出全屏 → 关面板</dd>
-        <dt class="kbd">双击画面</dt><dd>全屏（触屏上双击中间区域）</dd>
-        <dt class="kbd">双击左/右半</dt><dd>快退 / 快进 10 秒（触屏）</dd>
-        <dt class="kbd">长按画面</dt><dd>2 倍速（触屏）</dd>
-        <dt class="kbd">左右竖滑</dt><dd>左三分之一调亮度、右三分之一调音量（触屏）</dd>
+        <dt class="kbd">双击画面</dt><dd>鼠标：全屏；触屏：播放 / 暂停</dd>
+        <dt class="kbd">长按左/右区</dt><dd>2 倍速快退 / 快进（触屏，播放中）</dd>
+        <dt class="kbd">分区竖滑</dt><dd>左 1/3 调亮度、右 1/3 调音量（触屏）</dd>
       </dl>
       <p class="mt-2.5 text-[11px] leading-relaxed text-ink-3">
         电视遥控器：确认键播放 / 暂停，上键打开顶栏并优先聚焦弹幕重试/投屏，下键唤出底栏，左右键快退 / 快进，

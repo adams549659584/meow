@@ -16,6 +16,7 @@ import {
   bossError,
   bossShortcut,
   formatBossShortcut,
+  parseBossShortcut,
   saveBossShortcut,
 } from '@/stores/bossKey'
 import { getExternalPlayerPath, setExternalPlayerPath } from '@/utils/desktopPlayback'
@@ -5574,14 +5575,87 @@ function syncTvWebCursorSettingOn() {
 const tvModule = hasTvModule()
 const desktop = isDesktop()
 const bossDraft = ref(bossShortcut.value)
+const bossManual = ref(false)
+const bossManualText = ref(formatBossShortcut(bossShortcut.value))
 const bossMsg = ref('')
 const bossSaving = ref(false)
+const bossDisplay = computed(() => formatBossShortcut(bossDraft.value))
+const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'OS', 'AltGraph'])
+function toggleBossManual() {
+  bossManual.value = !bossManual.value
+  bossError.value = ''
+  bossMsg.value = ''
+  bossManualText.value = formatBossShortcut(bossDraft.value)
+}
+function onBossManualInput(e: Event) {
+  bossManualText.value = (e.target as HTMLInputElement).value
+}
+function bossKeyNameFromEvent(e: KeyboardEvent): string {
+  const k = e.key
+  if (k === ' ' || e.code === 'Space') return 'Space'
+  if (k === 'Escape') return 'Esc'
+  if (k === 'Enter') return 'Enter'
+  if (k === 'Backspace') return 'Backspace'
+  if (k === 'Delete') return 'Delete'
+  if (k === 'Insert') return 'Insert'
+  if (k === 'Home') return 'Home'
+  if (k === 'End') return 'End'
+  if (k === 'PageUp') return 'PageUp'
+  if (k === 'PageDown') return 'PageDown'
+  if (k === 'ArrowUp') return 'Up'
+  if (k === 'ArrowDown') return 'Down'
+  if (k === 'ArrowLeft') return 'Left'
+  if (k === 'ArrowRight') return 'Right'
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(k)) return k
+  if (k.length === 1) return k.toUpperCase()
+  return ''
+}
+function onBossKeyCapture(e: KeyboardEvent) {
+  if (bossManual.value) return
+  if (e.key === 'Tab') return
+  if (MODIFIER_KEYS.has(e.key)) return
+  e.preventDefault()
+  if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+    ;(e.target as HTMLElement | null)?.blur()
+    bossError.value = ''
+    bossMsg.value = ''
+    return
+  }
+  const mods: string[] = []
+  if (e.ctrlKey) mods.push('Ctrl')
+  if (e.altKey) mods.push('Alt')
+  if (e.shiftKey) mods.push('Shift')
+  if (e.metaKey) mods.push('Meta')
+  if (!mods.length) {
+    bossError.value = '请按住 Ctrl、Alt、Shift 或 Win 再按一个主键'
+    bossMsg.value = ''
+    return
+  }
+  const main = bossKeyNameFromEvent(e)
+  if (!main) {
+    bossError.value = '不支持这个主键，请用字母、数字、F1–F24 或方向键'
+    bossMsg.value = ''
+    return
+  }
+  const candidate = [...mods, main].join('+')
+  const parsed = parseBossShortcut(candidate)
+  if (typeof parsed === 'string') {
+    bossError.value = parsed
+    bossMsg.value = ''
+    return
+  }
+  bossDraft.value = candidate
+  bossError.value = ''
+  bossMsg.value = `已录入：${formatBossShortcut(candidate)}，点「保存」生效`
+}
 async function saveBossKey() {
   bossSaving.value = true
   bossMsg.value = ''
   try {
-    await saveBossShortcut(bossDraft.value)
+    await saveBossShortcut(bossManual.value ? bossManualText.value : bossDraft.value)
     bossDraft.value = bossShortcut.value
+    bossManualText.value = formatBossShortcut(bossShortcut.value)
+    bossManual.value = false
     bossMsg.value = `已保存：${formatBossShortcut(bossShortcut.value)}`
   } catch (e) {
     bossMsg.value = e instanceof Error ? e.message : String(e)
@@ -5590,7 +5664,9 @@ async function saveBossKey() {
   }
 }
 async function resetBossKey() {
+  bossManual.value = false
   bossDraft.value = DEFAULT_BOSS_SHORTCUT
+  bossManualText.value = formatBossShortcut(DEFAULT_BOSS_SHORTCUT)
   await saveBossKey()
 }
 const externalPlayerDraft = ref(getExternalPlayerPath())
@@ -5599,6 +5675,31 @@ function saveExternalPlayer() {
   setExternalPlayerPath(externalPlayerDraft.value)
   externalPlayerDraft.value = getExternalPlayerPath()
   externalPlayerMsg.value = externalPlayerDraft.value ? '已保存外部播放器路径（仅本机）' : '已改为使用系统默认播放器'
+}
+async function pickExternalPlayer() {
+  const w = window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: (c: string, a?: unknown) => Promise<unknown> }
+  }
+  const invoke = w.__TAURI_INTERNALS__?.invoke
+  if (!invoke) {
+    externalPlayerMsg.value = '当前环境不支持选择程序，请手动填写完整路径'
+    return
+  }
+  try {
+    const r = (await invoke('plugin:dialog|open', {
+      options: { multiple: false, title: '选择外部播放器程序' },
+    })) as string | string[] | null
+    if (!r) return
+    externalPlayerDraft.value = Array.isArray(r) ? r[0] : r
+    externalPlayerMsg.value = '已选择程序，点「保存」生效'
+  } catch (e) {
+    externalPlayerMsg.value = `选择程序失败：${e instanceof Error ? e.message : String(e)}`
+  }
+}
+function useDefaultExternalPlayer() {
+  externalPlayerDraft.value = ''
+  setExternalPlayerPath('')
+  externalPlayerMsg.value = '已改为使用系统默认播放器'
 }
 // iOS 壳：ApiServer 默认跑在 App 进程内（JVM）；新壳（2026-11-27 起）也支持
 // 在设置里改连外部后端（壳落 UserDefaults，reload 后由桥注入新 apiBase）。
@@ -11885,18 +11986,28 @@ onBeforeUnmount(() => {
         </div>
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <input
-            v-model="bossDraft"
+            :value="bossManual ? bossManualText : bossDisplay"
+            :readonly="!bossManual"
             class="min-w-[12rem] flex-1 rounded-md border border-line bg-card px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent/60"
-            placeholder="CommandOrControl+Alt+B"
-            aria-label="老板键组合"
+            :class="bossManual ? '' : 'cursor-pointer'"
+            :placeholder="bossManual ? '例如 Ctrl+Shift+Alt+H' : `点击后按下组合键（当前 ${bossDisplay}）`"
+            aria-label="老板键组合（按键录入）"
+            @input="onBossManualInput"
+            @keydown="onBossKeyCapture"
           />
           <button class="set-btn" :disabled="bossSaving" @click="saveBossKey">
             {{ bossSaving ? '保存中…' : '保存' }}
           </button>
           <button class="set-btn" :disabled="bossSaving" @click="resetBossKey">恢复默认</button>
+          <button
+            type="button"
+            class="shrink-0 text-[11px] text-accent underline-offset-2 transition hover:underline"
+            @click="toggleBossManual"
+          >{{ bossManual ? '按键录入' : '手动输入' }}</button>
         </div>
         <p class="mt-1.5 text-[11px] text-ink-3">
-          默认 {{ formatBossShortcut(DEFAULT_BOSS_SHORTCUT) }}，支持自定义（如 Ctrl+Shift+Alt+H）。
+          默认 {{ formatBossShortcut(DEFAULT_BOSS_SHORTCUT) }}。点击输入框后直接按组合键即可录入（如 Ctrl+Shift+Alt+H），
+          至少一个修饰键，支持 Ctrl / Alt / Shift / Win、字母数字、F1–F24、方向键等。
           Windows 桌面端系统级全局生效（隐藏后也能恢复），其他形态仅应用内生效；只保存本机不同步。
         </p>
         <p v-if="bossMsg" class="mt-1 text-[11px] text-accent">{{ bossMsg }}</p>
@@ -11907,20 +12018,22 @@ onBeforeUnmount(() => {
       <div class="mt-3 rounded-md bg-field px-3 py-2.5">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-sm font-medium text-ink">外部播放器</span>
-          <span class="text-[11px] text-ink-3">播放页「更多」→「外部播放器」使用；留空走系统默认</span>
+          <span class="text-[11px] text-ink-3">把当前视频交给 VLC / PotPlayer / MPV 等打开；留空走系统默认</span>
         </div>
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <input
             v-model="externalPlayerDraft"
             class="min-w-[12rem] flex-1 rounded-md border border-line bg-card px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent/60"
-            placeholder="例如 C:\Program Files\VideoLAN\VLC\vlc.exe"
+            placeholder="留空 = 系统默认；或选择 VLC / PotPlayer / MPV 等程序"
             aria-label="外部播放器路径"
           />
+          <button class="set-btn" @click="pickExternalPlayer">选择程序…</button>
           <button class="set-btn" @click="saveExternalPlayer">保存</button>
+          <button class="set-btn" @click="useDefaultExternalPlayer">用系统默认</button>
         </div>
         <p v-if="externalPlayerMsg" class="mt-1 text-[11px] text-accent">{{ externalPlayerMsg }}</p>
         <p class="mt-1 text-[11px] text-ink-3">
-          仅对带 http 的播放地址生效（本机代理地址已包含鉴权）；DRM/端内原生播放不适用。
+          播放页「更多」→「外部播放器」使用；仅对带 http 的播放地址生效（本机代理地址已包含鉴权）；DRM/端内原生播放不适用。
         </p>
       </div>
       <p v-if="trayHintMsg" class="mt-1.5 set-hint">{{ trayHintMsg }}</p>

@@ -31,7 +31,8 @@ import {
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { useSiteName } from '@/composables/useSiteName'
 import { useAppStore } from '@/stores/app'
-import { isPrivate } from '@/stores/privacy'
+import { isPrivate, privacyPinSet, togglePrivate } from '@/stores/privacy'
+import { showToast } from '@/stores/toast'
 
 /** `embedded`：被「我的」页当成一个分区渲染（2026-11-12），见 HistoryView 同名字段 */
 const props = defineProps<{ embedded?: boolean }>()
@@ -371,6 +372,13 @@ function open(it: FavoriteItem) {
   })
 }
 
+/** 从收藏卡片直接设为私密：仅本机可见，不跨端同步；从普通列表移入私密空间 */
+function makePrivate(it: FavoriteItem) {
+  togglePrivate(it.site, it.vod_id, true)
+  items.value = listFavorites()
+  showToast('已移入私密空间')
+}
+
 async function drop(it: FavoriteItem, ev: Event) {
   ev.stopPropagation()
   // 取消收藏一律确认：和历史的"移除"同因（见 HistoryView.drop 的注释，
@@ -434,6 +442,7 @@ onMounted(() => {
       title: it.vod_name,
       actions: [
         { label: '打开详情', run: () => open(it) },
+        { label: '设为私密', hint: '仅本机可见', run: () => makePrivate(it) },
         {
           label: '取消收藏',
           hint: it.site,
@@ -472,10 +481,25 @@ onBeforeUnmount(() => {
       <div v-if="!props.embedded">
         <h1 class="text-xl font-semibold max-sm:text-lg">我的收藏</h1>
         <p class="mt-1 text-xs text-ink-3 max-sm:mt-0.5 max-sm:text-[11px]">
-          共 {{ sortedItems.length }} 部 · 点封面进详情页 · 右上角可取消收藏
+          共 {{ sortedItems.length }} 部 · 点封面进详情页 · 可设为私密 · 右上角可取消收藏
         </p>
       </div>
-      <div v-if="!isEmpty" class="ml-auto flex shrink-0 items-center gap-1.5">
+      <div class="ml-auto flex shrink-0 items-center gap-1.5">
+        <button
+          v-if="privacyPinSet"
+          type="button"
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-card px-2 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink max-sm:px-2 max-sm:py-2"
+          title="打开私密空间（需 PIN）"
+          aria-label="打开私密空间"
+          @click="router.push({ name: 'privateSpace' })"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+          <span class="max-sm:hidden">私密空间</span>
+        </button>
+        <template v-if="!isEmpty">
         <!--
           排序（2026-11-30）：最近添加 / 名称，纯前端排序。
           与管理/清空放同一行 —— 竖屏 390px 一行放得下（排序 118 + 管理 52 +
@@ -512,6 +536,7 @@ onBeforeUnmount(() => {
         >
           清空
         </button>
+        </template>
       </div>
     </div>
 
@@ -564,6 +589,15 @@ onBeforeUnmount(() => {
       <div class="text-3xl opacity-40">⭐</div>
       <p class="mt-3 text-sm text-ink-2">还没有收藏</p>
       <p class="mt-1 text-xs text-ink-3">在详情页点「收藏」，就会记在这里</p>
+      <p v-if="privacyPinSet" class="mt-2 text-xs text-ink-3">
+        已设为私密的收藏只在
+        <button
+          type="button"
+          class="text-accent underline-offset-2 hover:underline"
+          @click="router.push({ name: 'privateSpace' })"
+        >私密空间</button>
+        显示
+      </p>
       <RouterLink
         to="/"
         class="mt-5 inline-block rounded-md bg-card px-4 py-2 text-sm hover:bg-card-hover"
@@ -654,11 +688,22 @@ onBeforeUnmount(() => {
         </div>
         <p class="poster-title mt-2 truncate text-ink">{{ it.vod_name }}</p>
         <p
-          class="mt-0.5 truncate text-[11px] text-ink-3"
+          class="mt-0.5 flex items-center gap-1 text-[11px] text-ink-3"
           :class="siteMissing(it.site) ? 'italic opacity-70' : ''"
-          :title="siteMissing(it.site) ? '该源不在当前配置里（收藏记录仍保留）' : it.site"
         >
-          {{ siteNameOf(it.site, it.siteName) }}<template v-if="it.at"> · {{ fmtAgo(it.at) }}</template>
+          <span
+            class="min-w-0 flex-1 truncate"
+            :title="siteMissing(it.site) ? '该源不在当前配置里（收藏记录仍保留）' : it.site"
+          >{{ siteNameOf(it.site, it.siteName) }}<template v-if="it.at"> · {{ fmtAgo(it.at) }}</template></span>
+          <button
+            v-if="!selectMode"
+            type="button"
+            tabindex="-1"
+            data-tv-skip
+            class="pointer-events-auto relative z-20 shrink-0 rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:text-accent active:text-accent"
+            title="设为私密（仅本机可见，不跨端同步）"
+            @click.stop="makePrivate(it)"
+          >设为私密</button>
         </p>
         </div>
         <button
