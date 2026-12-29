@@ -80,5 +80,14 @@ describe('TV 拼音键盘：候选与选字', () => {
     expect(getPinyinCandidates('zhongguo')).toContain('中国')
     expect(getPinyinCandidates('kuangbiao')).toContain('狂飙')
     expect(getPinyinCandidates('nidemingzi')).toContain('你的名字')
+    expect(getPinyinCandidates('liulangdiqiu')).toContain('流浪地球')
+  })
+
+  it('rime-ice 裁剪词库覆盖长片名与常见简称（知否/喜羊羊/熊出没）', () => {
+    expect(getPinyinCandidates('zhifou')).toContain('知否')
+    expect(getPinyinCandidates('zhifouzhifouyingshilvfeihongshou')).toContain('知否知否应是绿肥红瘦')
+    expect(getPinyinCandidates('xiyangyangyuhuitailang')).toContain('喜羊羊与灰太狼')
+    expect(getPinyinCandidates('xiongchumozhiduobaoxiongbing')).toContain('熊出没之夺宝熊兵')
+    expect(pickPinyinCandidate('zhifou', '知否')).toEqual({ char: '知否', rest: '' })
   })
 })

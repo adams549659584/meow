@@ -20,7 +20,8 @@ const MANIFEST = readFileSync(
 describe('TV 横屏搜索页面键盘', () => {
   it('只在 TV 横屏渲染，方向判据与播放页返回键同源且不受旋转/指针影响', () => {
     expect(SEARCH).toContain('showPlayerBackButton(isTvShell(), false, isBigScreenLandscape())')
-    expect(SEARCH).toContain('<TvSearchKeyboard')
+    expect(SEARCH).toContain('<component')
+    expect(SEARCH).toContain(':is="TvSearchKeyboard"')
     expect(SEARCH).toContain('v-if="tvLandscape && tvKeyboardOpen"')
     expect(SEARCH).toContain('const tvKeyboardOpen = ref(false)')
     expect(SEARCH).toContain('v-if="tvLandscape"')
@@ -53,6 +54,9 @@ describe('TV 横屏搜索页面键盘', () => {
     expect(SEARCH).toContain('openTvKeyboard')
     expect(SEARCH).toContain('beginInlineInput(el)')
     expect(SEARCH).toContain('@click="openTvKeyboard"')
+    expect(SEARCH).toContain("import('@/components/common/TvSearchKeyboard.vue')")
+    expect(SEARCH).toContain('async function openTvKeyboard')
+    expect(SEARCH).not.toContain("import TvSearchKeyboard from '@/components/common/TvSearchKeyboard.vue'")
   })
 
   it('TV 横屏用页面键盘输入；顶部工具栏不重复放英文切换/站点/系统输入，系统输入仍走搜索框', () => {
