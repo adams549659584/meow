@@ -308,7 +308,9 @@ jobs:
   web:
     name: Web dist
     needs: plan
-    if: ${{ needs.plan.outputs.tv == 'true' || needs.plan.outputs.pc == 'true' || needs.plan.outputs.pcmacos == 'true' || needs.plan.outputs.docker == 'true' }}
+    # pcmacosplugins 也要强制 web：pc_macos 声明了 needs: [plan, web]，否则
+    # pcmacos-plugins-v* / dispatch 只勾 macOS 插件时 web 被跳过，pc_macos 也会跟着跳过。
+    if: ${{ needs.plan.outputs.tv == 'true' || needs.plan.outputs.pc == 'true' || needs.plan.outputs.pcmacos == 'true' || needs.plan.outputs.pcmacosplugins == 'true' || needs.plan.outputs.docker == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -393,14 +395,16 @@ jobs:
     #   `apiserver-classes`，省掉 arm64 在 QEMU 里的 javac（实测那一层 162.7s）。
     #   原来只 needs: [plan, web] → 两者并行起跑，artifact 还不存在，
     #   download 静默失败并回退镜像内编译 —— 优化等于没做（接线检查出来的）。
-    #   plugins 被跳过时（docker-v* 只重发镜像）用 result != 'failure' 放行，
+    #   plugins 被跳过时（docker-v* 只重发镜像）允许放行，
     #   此时退回镜像内 javac，行为与以前一致。
     needs: [plan, web, plugins]
     # ★ web 必须成功（2026-11-25 补）：本 job 用 !cancelled()（为了 plugins 失败也能跑），
     #   而手动 dispatch 时 _docker 允许"没有 web-dist 就本地构建前端"的兜底。
     #   两个条件叠加会让「web 失败」被本地构建掩盖、还照样推镜像。
     #   tag 发版没有兜底（event≠dispatch）本来就会失败，这里把两条路统一成硬失败。
-    if: ${{ !cancelled() && needs.plan.outputs.docker == 'true' && needs.web.result == 'success' && needs.plugins.result != 'failure' }}
+    # ★ 2026-12-28 实测：hosted runner 排队未获取在 needs 里是 abandoned，
+    #   Actions UI 却显示 cancelled；必须显式枚举 success/skipped，不能用排除法。
+    if: ${{ !cancelled() && needs.plan.outputs.docker == 'true' && needs.web.result == 'success' && (needs.plugins.result == 'success' || needs.plugins.result == 'skipped') }}
     uses: ./.github/workflows/_docker.yml
     with:
       version: ${{ needs.plan.outputs.version }}
@@ -433,9 +437,9 @@ jobs:
     name: iOS IPA
     # 依赖 plugins：下载本次构建的 danmu-payload，避免 iOS 嵌到上一版弹幕载荷。
     # plugins 跳过（如仅 iOS 链）时 result=skipped，仍允许 iOS 走最新 Release 资产回退；
-    # 但插件真实失败/取消时不继续，避免把不完整产物打进正式 Release。
+    # 插件真实失败、取消或被 runner 放弃时都不继续，避免把不完整/旧产物打进正式 Release。
     needs: [plan, plugins]
-    if: ${{ !cancelled() && needs.plan.outputs.ios == 'true' && needs.plugins.result != 'failure' && needs.plugins.result != 'cancelled' }}
+    if: ${{ !cancelled() && needs.plan.outputs.ios == 'true' && (needs.plugins.result == 'success' || needs.plugins.result == 'skipped') }}
     uses: ./.github/workflows/_ios.yml
     with:
       # 把 plan 解析出的版本传进去：IPA 的 CFBundleShortVersionString 以它为准
@@ -488,17 +492,24 @@ jobs:
     #   和 TV/PC 的包同级。副作用：fpk 失败 = 这轮不建 Release（和 web/tv/pc 同语义）。
     # ★ ios 同样进 needs（2026-11-24）：全量发版必须带未签名 IPA，失败同样不建 Release。
     needs: [plan, ci, web, tv, pc, pc_macos, ios, plugins, docker, tv_plugins, fpk]
+    # ★ 2026-12-28 踩过：hosted runner 排队未获取时，Actions UI/jobs API 显示 cancelled，
+    #   但 needs.<job>.result 实际是 abandoned；写成 != failure / != cancelled 会把
+    #   被放弃的任务放过去（macOS 没产物 → 发布继承旧载荷 → 对账失败，且次生 failure
+    #   会把 rerun-cancelled-jobs 兜底也挡死）。
+    # ★ 单链 tag（tv-v* / pc-v* / plugins-v* 等）里不在本次范围的 job 是 skipped，
+    #   所以依赖项明确允许 success 或 skipped，但不能把 abandoned 放进来。
     if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.release == 'true'
+            && needs.plan.result == 'success'
             && needs.ci.result == 'success'
-            && needs.web.result != 'failure' && needs.web.result != 'cancelled'
-            && needs.tv.result != 'failure' && needs.tv.result != 'cancelled'
-            && needs.pc.result != 'failure' && needs.pc.result != 'cancelled'
-            && needs.pc_macos.result != 'failure' && needs.pc_macos.result != 'cancelled'
-            && needs.ios.result != 'failure' && needs.ios.result != 'cancelled'
-            && needs.plugins.result != 'failure' && needs.plugins.result != 'cancelled'
-            && needs.docker.result != 'failure' && needs.docker.result != 'cancelled'
-            && needs.tv_plugins.result != 'failure' && needs.tv_plugins.result != 'cancelled'
-            && needs.fpk.result != 'failure' && needs.fpk.result != 'cancelled' }}
+            && (needs.web.result == 'success' || needs.web.result == 'skipped')
+            && (needs.tv.result == 'success' || needs.tv.result == 'skipped')
+            && (needs.pc.result == 'success' || needs.pc.result == 'skipped')
+            && (needs.pc_macos.result == 'success' || needs.pc_macos.result == 'skipped')
+            && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
+            && (needs.plugins.result == 'success' || needs.plugins.result == 'skipped')
+            && (needs.docker.result == 'success' || needs.docker.result == 'skipped')
+            && (needs.tv_plugins.result == 'success' || needs.tv_plugins.result == 'skipped')
+            && (needs.fpk.result == 'success' || needs.fpk.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
