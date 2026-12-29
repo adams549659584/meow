@@ -276,6 +276,11 @@ const props = withDefaults(defineProps<{
   episodes?: Array<{ name: string; url: string }>
   /** 短剧沉浸模式：触屏上下滑切上一集/下一集（否则保持左右分区调亮度/音量） */
   shortSwipe?: boolean
+  /**
+   * 沉浸流预览模式：只保留画面 + 弹幕，隐藏全部控制层并禁用播放器手势。
+   * 父页面负责点击进入播放页、切换作品与生命周期；自动播放仍复用本组件。
+   */
+  feedMode?: boolean
   /** 片库/可选后端媒体探测结果（老后端可能为 null；诊断面板仅展示可选字段） */
   mediaProbe?: MediaProbeResult | null
   /** 桌面端当前是否处于置顶小窗模式（控制菜单文案） */
@@ -381,7 +386,7 @@ const props = withDefaults(defineProps<{
 }>(),
   // ★ autoPlay 必须显式给 true：Boolean prop 的类型默认值是 false，
   //   不写这一行的话 `props.autoPlay !== false` 永远不成立（实测踩过）。
-  { autoPlay: true, mutedFallback: false, noAudioCors: true },
+  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false },
 )
 
 /**
@@ -459,6 +464,8 @@ const emit = defineEmits<{
   (e: 'cast', anchor?: { left: number }): void
   /** 有声自动播放被浏览器拦下，已自动改静音起播（接收页据此提示「开启声音」） */
   (e: 'autoplay-muted'): void
+  /** 静音状态变化（沉浸预览据此同步喇叭按钮；普通播放页无监听无影响） */
+  (e: 'mute-change', muted: boolean): void
   /**
    * 直连源起播后音频解码字节数持续为 0：内核没有这条音轨的解码器
    * （AC3/E-AC3/DTS…），画面正常但永远无声。父组件据此落转码兜底。
@@ -829,6 +836,9 @@ function onPrefs(e: Event) {
  *   否则块级元素默认靠左上，会在单侧堆成一块黑边（用户实报「拉高右侧黑块」）。
  */
 const fitClass = computed(() => {
+  // 沉浸预览始终保留视频原始比例：横屏视频在竖屏里居中显示，不裁切放大、
+// 不跟随播放页的「填充 / 拉高 / 拉宽」偏好。
+  if (props.feedMode) return 'object-contain'
   const m: Record<string, string> = {
     contain: 'object-contain',
     cover: 'object-cover',
@@ -838,6 +848,7 @@ const fitClass = computed(() => {
   return m[prefs.value.videoFit] || 'object-contain'
 })
 const fitStyle = computed(() => {
+  if (props.feedMode) return {}
   if (prefs.value.videoFit === 'stretchHigh') return { height: '100%', width: 'auto' }
   if (prefs.value.videoFit === 'stretchWide') return { width: '100%', height: 'auto' }
   return {}
@@ -958,6 +969,7 @@ const shownDur = computed(() => {
 const buffered = ref(0)
 const volume = ref(getPrefs().volume ?? 1)
 const muted = ref(getPrefs().muted ?? false)
+watch(muted, (v) => emit('mute-change', v))
 /**
  * 最近一次"可听"音量（0–100）。
  *
@@ -4444,6 +4456,7 @@ let lastDownAt = 0
  * —— 投影仪 Android 9 没接鼠标也报 fine（见 device-adaptive.md §4.15）。
  */
 function onRootMouseMove() {
+  if (props.feedMode) return
   const recent = Date.now() - lastDownAt < 2000
   if (recent && lastDownPointerType && lastDownPointerType !== 'mouse') return
   wake()
@@ -5419,6 +5432,7 @@ let portraitHintDismissed = false
 
 async function tryLandscape() {
   if (isPortraitPlayback.value) return
+  if (props.feedMode) return
   if (!isTouch.value) return
   /*
    * 原生壳：直接把 Activity 转横屏（2026-11-05 用户报「竖屏提示点着没反应」）。
@@ -8459,6 +8473,7 @@ function panelStyle(target: Panel) {
 
 /** 点面板外关闭（面板内部点击用 @click.stop 拦住） */
 function onWrapClick() {
+  if (props.feedMode) return
   const ownPanelOpen =
     showEpPanel.value || showLinePanel.value || showDmPanel.value || showMore.value
   if (ownPanelOpen) {
@@ -8801,6 +8816,7 @@ function onTvDownFocused(): boolean {
 }
 
 function onKey(e: KeyboardEvent) {
+  if (props.feedMode) return
   const v = video.value
   if (!v) return
   // B 站自建浮层（更多推荐/B 菜单等）打开时，遥控器按键全部交给浮层内的 TV 焦点导航。
@@ -9068,6 +9084,7 @@ function onKey(e: KeyboardEvent) {
 
 /** 松开方向键：结束 2x 扫描，恢复原倍速 */
 function onKeyUp(e: KeyboardEvent) {
+  if (props.feedMode) return
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') stopKeyScan()
 }
 
@@ -9921,6 +9938,7 @@ function checkVideoDrops() {
  * 用户自己横拿设备的场景不强行扭回。横屏/未知源仍走原来的默认自动横屏。
  */
 watch(isPortraitPlayback, (portrait) => {
+  if (props.feedMode) return
   if (portrait) {
     portraitHint.value = false
     if (pageLandscape || rotatedByFs) {
@@ -9948,7 +9966,8 @@ watch(isPortraitPlayback, (portrait) => {
 
 onMounted(() => {
   // 换集后恢复上一次的全屏状态（伪全屏，不需要用户手势）
-  void restoreFsIntent()
+  // 沉浸预览不接管全屏，离开预览更不该把页面撑进全屏。
+  if (!props.feedMode) void restoreFsIntent()
   // 系统音量才是 TV 的真值（遥控器音量键直接改它）：进播放页先对齐一次，
   // 否则滑块停在偏好里的旧值，静音/恢复会拿错基线
   rememberSystemVolume()
@@ -9960,8 +9979,10 @@ onMounted(() => {
    * 锁屏/控制中心（2026-11-28）：网页路径把标题与播放动作交给 Media Session；
    * 端内原生播放由壳的 MPNowPlayingInfoCenter 负责（这两个函数内部已跳过）。
    */
-  setupMediaSession()
-  mediaSessionTimer = window.setInterval(syncMediaSessionState, 1000)
+  if (!props.feedMode) {
+    setupMediaSession()
+    mediaSessionTimer = window.setInterval(syncMediaSessionState, 1000)
+  }
 
   /*
    * 端内原生渲染（2026-11-27）：把原生的 200ms 快照灌进本组件自己的状态 ref。
@@ -10065,7 +10086,7 @@ onMounted(() => {
   dropGuardTimer = window.setInterval(checkVideoDrops, 3000)
   // TV：从原生层恢复定时器显示（定时器在原生层，跨页面仍在跑）。
   // 关键：卸载时全局回推函数常驻，所以这里把处理器重新注册回来。
-  if (isTvShell()) {
+  if (isTvShell() && !props.feedMode) {
     installPowerBridge(onPowerFire, onPowerResult)
     void restorePowerTimerDisplay()
   }
@@ -10599,14 +10620,16 @@ onMounted(() => {
     // 否则新文档里 pageLandscape=false，下次退出播放页就不会还原竖屏。
     pageLandscape = true
   }
-  if (isPortraitPlayback.value && isTouch.value && isMobileForm() && isLandscapeViewport()) {
-    shellSetOrientation('portrait')
+  if (!props.feedMode) {
+    if (isPortraitPlayback.value && isTouch.value && isMobileForm() && isLandscapeViewport()) {
+      shellSetOrientation('portrait')
+    }
+    void tryLandscape().then(() => {
+      checkOrientation()
+      // 锁横屏成功后方向已变，再确认一次提示状态
+      window.setTimeout(checkOrientation, 600)
+    })
   }
-  void tryLandscape().then(() => {
-    checkOrientation()
-    // 锁横屏成功后方向已变，再确认一次提示状态
-    window.setTimeout(checkOrientation, 600)
-  })
   // 返回键判据：真的动过鼠标/触摸才在 TV 壳里显示（见 showPlayerBackButton）
   window.addEventListener('pointerdown', notePointer, { capture: true, passive: true })
   window.addEventListener('pointermove', notePointer, { capture: true, passive: true })
@@ -11554,6 +11577,8 @@ defineExpose({
   isPaused,
   getDuration,
   unmute,
+  toggleMute,
+  isMuted: () => muted.value,
   /** 隐藏全屏错误层但保留错误态（TV 解码失败改走进度条上方提示） */
   softenError,
   /** 刷新：重建同一地址并续播（提示条/控制栏复用） */
@@ -11577,7 +11602,7 @@ defineExpose({
   <div
     ref="wrap"
     class="meow-player-root group relative h-full w-full select-none overflow-hidden bg-black"
-    :class="pseudoFs ? 'fixed inset-0 z-[100] h-full w-full' : ''"
+    :class="[pseudoFs ? 'fixed inset-0 z-[100] h-full w-full' : '', feedMode ? 'meow-feed-mode' : '']"
     :style="rotStyle"
     @mousemove="onRootMouseMove"
     @pointermove.passive="noteCursorActivity"
@@ -11588,6 +11613,7 @@ defineExpose({
     <div
       ref="stage"
       class="absolute inset-0 flex items-center justify-center"
+      :class="feedMode ? 'meow-feed-stage' : ''"
       style="touch-action: none"
       @click="onStageClick"
       @dblclick="onStageDblClick"
@@ -11605,6 +11631,7 @@ defineExpose({
         :style="fitStyle"
         :poster="poster"
         playsinline
+        :loop="feedMode"
         @timeupdate="onTimeUpdate"
         @loadedmetadata="onLoaded"
         @durationchange="onLoaded"
@@ -14016,6 +14043,13 @@ defineExpose({
  *
  * 延迟 0s/280ms：收起时先播完淡出动画再真正隐藏，展开时立刻可见。
  */
+.meow-feed-mode > :not(.meow-feed-stage) {
+  display: none !important;
+}
+.meow-feed-mode .meow-feed-stage {
+  pointer-events: none;
+}
+
 .meow-ctrl-bar {
   transition: opacity 280ms ease, visibility 0s linear 280ms;
 }

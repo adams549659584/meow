@@ -584,6 +584,11 @@ function installTvRouteBack() {
   W.__meowTvRouteBack = () => {
     try {
       if (isHomeRoute()) return false
+      // 沉浸刷剧：退出直接回首页，不能沿多层历史逐级 back
+      if (route.name === 'shortPlay') {
+        void router.replace({ name: 'home' })
+        return true
+      }
       /*
        * 先试 back()，再兜底 push('/')。
        *
@@ -1122,6 +1127,11 @@ onMounted(() => {
       if (isPlay.value || isLive.value) return
       if (route.name === 'home') return
       e.preventDefault()
+      // 沉浸刷剧退出直接回首页，避免多层历史一级一级退
+      if (route.name === 'shortPlay') {
+        void router.replace({ name: 'home' })
+        return
+      }
       router.back()
     }
   }
