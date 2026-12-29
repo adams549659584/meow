@@ -162,6 +162,10 @@ function preloadDistance(): number {
 }
 
 const site = computed(() => store.current)
+/** B 站/红果首页海报聚焦预览：按视频原始比例静音播放，失败回退海报。 */
+const posterPreviewEnabled = computed(
+  () => !!site.value && (isHongguoKey(site.value) || isBiliSite.value),
+)
 /**
  * 沉浸式竖屏刷剧入口：手机/平板/桌面开放；TV 横屏大屏保持详情页 + 遥控器。
  * 用 ref 响应 resize / 旋转；且不要依赖 any-pointer（MuMu TV 转屏后会误报 fine）。
@@ -2184,7 +2188,7 @@ watch(
           class="fade-up relative"
           :class="isBiliManageList && biliSelectMode && isBiliSelected(item) ? 'rounded-lg ring-2 ring-accent/70' : ''"
         >
-          <PosterCard :item="item" :site="site" :priority="i < 12" :eager="isBiliSite || i >= eagerFrom" @open="onPosterOpen" />
+          <PosterCard :item="item" :site="site" :priority="i < 12" :eager="isBiliSite || i >= eagerFrom" :preview-enabled="posterPreviewEnabled" @open="onPosterOpen" />
           <button
             v-if="isBiliManageList && biliSelectMode"
             type="button"

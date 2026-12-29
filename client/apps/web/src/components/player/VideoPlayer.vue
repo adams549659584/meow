@@ -281,6 +281,11 @@ const props = withDefaults(defineProps<{
    * 父页面负责点击进入播放页、切换作品与生命周期；自动播放仍复用本组件。
    */
   feedMode?: boolean
+  /**
+   * 海报聚焦预览等静音展示场景：强制静音，不读取也不写回用户的静音偏好，
+   * 绕过 TV 系统音量桥（否则系统音量非 0 时预览会突然出声）。
+   */
+  forceMuted?: boolean
   /** 片库/可选后端媒体探测结果（老后端可能为 null；诊断面板仅展示可选字段） */
   mediaProbe?: MediaProbeResult | null
   /** 桌面端当前是否处于置顶小窗模式（控制菜单文案） */
@@ -386,7 +391,7 @@ const props = withDefaults(defineProps<{
 }>(),
   // ★ autoPlay 必须显式给 true：Boolean prop 的类型默认值是 false，
   //   不写这一行的话 `props.autoPlay !== false` 永远不成立（实测踩过）。
-  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false },
+  { autoPlay: true, mutedFallback: false, noAudioCors: true, feedMode: false, forceMuted: false },
 )
 
 /**
@@ -968,7 +973,7 @@ const shownDur = computed(() => {
 })
 const buffered = ref(0)
 const volume = ref(getPrefs().volume ?? 1)
-const muted = ref(getPrefs().muted ?? false)
+const muted = ref(props.forceMuted ? true : (getPrefs().muted ?? false))
 watch(muted, (v) => emit('mute-change', v))
 /**
  * 最近一次"可听"音量（0–100）。
@@ -6326,6 +6331,11 @@ function onHeatClick(e: MouseEvent) {
  *   表达），理由同 applyVolumePct。
  */
 function applyElementVolume(v: HTMLVideoElement) {
+  if (props.forceMuted) {
+    v.volume = 1
+    v.muted = true
+    return
+  }
   const sys = hasSystemVolume()
   v.volume = sys ? 1 : volume.value
   v.muted = sys ? false : muted.value

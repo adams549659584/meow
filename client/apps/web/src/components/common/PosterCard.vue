@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { proxyImage } from '@/api'
 import type { VodItem } from '@/api/types'
 import PosterImage from './PosterImage.vue'
+import VideoPlayer from '@/components/player/VideoPlayer.vue'
 import { posterBadges } from '@/utils/remarks'
+import {
+  cancelPosterPreviewKey,
+  markPosterPreviewError,
+  posterPreviewKey,
+  posterPreviewState,
+  schedulePosterPreview,
+} from '@/stores/posterPreview'
 
 const props = withDefaults(defineProps<{
   item: VodItem
@@ -20,6 +28,8 @@ const props = withDefaults(defineProps<{
    * 搜索单站页已有自己的回补与会话快照，传 false 沿用父组件逻辑。
    */
   autoBackfill?: boolean
+  /** B 站/红果海报：悬停或聚焦时在海报内按视频原始比例静音预览 */
+  previewEnabled?: boolean
 }>(), {
   priority: false,
   eager: false,
@@ -27,6 +37,7 @@ const props = withDefaults(defineProps<{
   // ★ 必须显式默认 true：Vue 对未传的 Boolean prop 会转成 false，
   //   否则 props.autoBackfill !== false 恒为 false，首页/分类/空间回补全部失效。
   autoBackfill: true,
+  previewEnabled: false,
 })
 const emit = defineEmits<{ (e: 'open', item: VodItem): void; (e: 'refresh', done?: () => void): void }>()
 const router = useRouter()
@@ -49,6 +60,74 @@ const posterFailed = ref(false)
 const autoBackfill = computed(() => props.autoBackfill !== false)
 const posterSite = computed(() => (autoBackfill.value ? props.site : undefined))
 const posterVodId = computed(() => (autoBackfill.value ? String(props.item.vod_id || '') : undefined))
+const rootEl = ref<HTMLElement | null>(null)
+const actionEl = ref<HTMLButtonElement | null>(null)
+const previewKey = computed(() => posterPreviewKey(props.site, props.item))
+const previewReady = computed(() =>
+  props.previewEnabled
+  && posterPreviewState.key === previewKey.value
+  && posterPreviewState.status === 'ready'
+  && !!posterPreviewState.info,
+)
+const previewInfo = computed(() => (previewReady.value ? posterPreviewState.info : null))
+let tvFocusBound = false
+
+function schedulePreview(): void {
+  if (!props.previewEnabled) return
+  schedulePosterPreview(props.site, props.item)
+}
+function cancelPreview(): void {
+  cancelPosterPreviewKey(previewKey.value)
+}
+function onPointerEnter(e: PointerEvent): void {
+  if (e.pointerType !== 'mouse') return
+  schedulePreview()
+}
+function onPointerLeave(e: PointerEvent): void {
+  if (e.pointerType !== 'mouse') return
+  cancelPreview()
+}
+function onFocusIn(e: FocusEvent): void {
+  if (!props.previewEnabled) return
+  if (e.target === actionEl.value) schedulePreview()
+}
+function onFocusOut(e: FocusEvent): void {
+  if (!props.previewEnabled) return
+  const next = e.relatedTarget as Node | null
+  if (!next || !rootEl.value?.contains(next)) cancelPreview()
+}
+function onTvFocus(): void {
+  if (!props.previewEnabled) return
+  if (actionEl.value?.classList.contains('meow-tv-focus')) schedulePreview()
+  else cancelPreview()
+}
+function syncTvFocusListener(): void {
+  if (typeof window === 'undefined') return
+  if (props.previewEnabled && !tvFocusBound) {
+    window.addEventListener('meow:tv-focus', onTvFocus)
+    tvFocusBound = true
+  } else if (!props.previewEnabled && tvFocusBound) {
+    window.removeEventListener('meow:tv-focus', onTvFocus)
+    tvFocusBound = false
+  }
+}
+function onPreviewError(): void {
+  markPosterPreviewError(props.site, props.item)
+}
+
+watch(previewKey, (next, prev) => {
+  if (prev && prev !== next) cancelPosterPreviewKey(prev)
+  if (!props.previewEnabled && posterPreviewState.key === next) cancelPreview()
+})
+watch(() => props.previewEnabled, syncTvFocusListener)
+onMounted(syncTvFocusListener)
+onBeforeUnmount(() => {
+  if (tvFocusBound) {
+    window.removeEventListener('meow:tv-focus', onTvFocus)
+    tvFocusBound = false
+  }
+  cancelPreview()
+})
 watch(
   () => props.item.vod_id,
   () => {
@@ -88,8 +167,14 @@ function open() {
       - 点覆盖按钮只打开详情；点胶囊只重试/刷新，二者不会再串。
   -->
   <div
+    ref="rootEl"
     class="poster-card group relative block w-full rounded-lg text-left"
     data-poster-card
+    :data-poster-preview-enabled="previewEnabled ? '' : undefined"
+    @pointerenter="onPointerEnter"
+    @pointerleave="onPointerLeave"
+    @focusin="onFocusIn"
+    @focusout="onFocusOut"
     @click="open"
   >
     <div class="pointer-events-none relative z-10">
@@ -109,6 +194,31 @@ function open() {
         />
 
         <!--
+          海报聚焦/悬停预览：保持原始视频比例（VideoPlayer feedMode 固定
+          object-contain），不拉伸、不裁切、不加模糊填充；整层 pointer-events-none，
+          不新增焦点节点，点击仍落回海报主按钮打开详情。
+        -->
+        <div
+          v-if="previewReady && previewInfo"
+          class="pointer-events-none absolute inset-0 overflow-hidden bg-black"
+          data-poster-preview
+          aria-hidden="true"
+        >
+          <VideoPlayer
+            :key="previewInfo.src"
+            :src="previewInfo.src"
+            :play-format="previewInfo.format || undefined"
+            :poster="item.vod_pic ? proxyImage(item.vod_pic) : undefined"
+            :title="item.vod_name"
+            :auto-play="true"
+            :muted-fallback="true"
+            :force-muted="true"
+            :feed-mode="true"
+            @error="onPreviewError"
+          />
+        </div>
+
+        <!--
           备注角标：评分（右上）+ 集数/备注（左下），样式在 tokens.css 的 .poster-badge。
           两者都有时同时显示，例如「8.1」+「30集全」。
         -->
@@ -123,6 +233,7 @@ function open() {
         -->
         <div
           v-if="!posterFailed"
+          v-show="!previewReady"
           class="pointer-events-none absolute inset-0 grid place-items-center bg-field zoom-fade"
         >
           <span class="grid h-12 w-12 place-items-center rounded-full bg-accent/90 text-on-accent shadow-lg">
@@ -172,6 +283,7 @@ function open() {
     </div>
 
     <button
+      ref="actionEl"
       type="button"
       data-poster-card-action
       class="absolute inset-0 z-0 rounded-lg outline-none"
