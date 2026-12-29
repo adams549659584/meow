@@ -651,7 +651,12 @@ defineExpose({ focusFirst })
           </button>
         </div>
         <div class="tvkb-sogou-grid">
-          <div v-for="(col, ci) in sogouColumns" :key="ci" class="tvkb-sogou-col">
+          <div
+            v-for="(col, ci) in sogouColumns"
+            :key="ci"
+            class="tvkb-sogou-col"
+            :data-tv-col="'kb-sogou-' + ci"
+          >
             <button
               v-for="k in col"
               :key="k.id"

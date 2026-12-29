@@ -71,6 +71,7 @@ describe('TV 横屏搜索页面键盘', () => {
     expect(KEYBOARD).toContain('const sogouColumns')
     expect(KEYBOARD).toContain('latinKey')
     expect(KEYBOARD).toContain('tvkb-sogou')
+    expect(KEYBOARD).toContain(':data-tv-col="\'kb-sogou-\' + ci"')
     expect(KEYBOARD).toContain('tvkb-numpad')
     expect(KEYBOARD).toContain('tvkb-search-key')
     expect(KEYBOARD).toContain("label: '分词'")

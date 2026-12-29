@@ -1,11 +1,12 @@
 /**
- * TV 搜索内置键盘的拼音切分 / 候选字工具。
+ * TV 搜索内置键盘的拼音切分 / 候选字 / 多音节整词工具。
  *
- * 只做「音节切分 + 常用字候选」：不需要联网、不依赖输入法服务，遥控器上
- * 逐字选择即可（候选字按词频排序，最多 16 个一行）。支持用 `'` 手动分词
- * （例如 fang'an / fan'gan 这种歧义切分）。
+ * 不需要联网、不依赖输入法服务，遥控器上可选字或整词（候选最多 16 个一行）。
+ * 支持用 `'` 手动分词（例如 fang'an / fan'gan 这种歧义切分）；兼容用 v 代 ü
+ * （lv/nv），以及 y/j/q/x 后把 v 当 u 的习惯输入（qingyvnian → qingyunian）。
  */
 import { PINYIN_CHARS } from './tvPinyinDict'
+import { PINYIN_PHRASES } from './tvPinyinPhrases'
 
 const MAX_SYLLABLE_LEN = 6
 const MAX_CANDIDATES = 16
@@ -15,6 +16,19 @@ const SYLLABLE_KEYS = Object.keys(PINYIN_CHARS)
 /** 是否是完整合法的拼音音节（以精简字库的键为准） */
 export function isPinyinSyllable(s: string): boolean {
   return !!s && Object.prototype.hasOwnProperty.call(PINYIN_CHARS, s)
+}
+
+/**
+ * 归一化拼音输入：小写、去空白；y/j/q/x 后的 v 按 u 处理（yu 而不是 yv），
+ * lue/nue 兼容 lve/nve；lv/nv 仍保留 v 作为 ü。
+ */
+export function normalizePinyinInput(input: string): string {
+  return (input || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/([yjqx])v/g, '$1u')
+    .replace(/lve/g, 'lue')
+    .replace(/nve/g, 'nue')
 }
 
 /** s 是不是某个合法音节的前缀（允许用户还没打完当前音节） */
@@ -67,7 +81,7 @@ function suffixCost(s: string): number {
  * - 真正的歧义（xian 是「先」还是「西安」）用 `'` 分隔：xi'an。
  */
 export function splitFirstPinyin(input: string): { first: string; rest: string } {
-  const s = (input || '').replace(/^'+/, '')
+  const s = normalizePinyinInput(input).replace(/^'+/, '')
   if (!s) return { first: '', rest: '' }
   const quote = s.indexOf("'")
   if (quote >= 0) {
@@ -103,27 +117,50 @@ export function splitFirstPinyin(input: string): { first: string; rest: string }
   return { first: '', rest: s }
 }
 
-/** 取当前拼音串的候选字（不修改输入） */
+/** 取当前拼音串的候选：完整多音节匹配到的整词优先，再补第一个音节的单字 */
 export function getPinyinCandidates(input: string): string[] {
+  const bare = normalizePinyinInput(input).replace(/'/g, '')
+  const words = (bare && PINYIN_PHRASES[bare]) || []
   const { first } = splitFirstPinyin(input)
-  if (!first) return []
-  const chars = PINYIN_CHARS[first]
-  if (!chars) return []
-  return chars.slice(0, MAX_CANDIDATES).split('')
+  const chars = (first && PINYIN_CHARS[first]) || ''
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < words.length && out.length < MAX_CANDIDATES; i++) {
+    const w = words[i]
+    if (w && !seen.has(w)) {
+      seen.add(w)
+      out.push(w)
+    }
+  }
+  for (let i = 0; i < chars.length && out.length < MAX_CANDIDATES; i++) {
+    const c = chars[i]
+    if (!seen.has(c)) {
+      seen.add(c)
+      out.push(c)
+    }
+  }
+  return out
 }
 
 /**
- * 选中候选字：消耗掉当前第一个音节，返回要追加的字与剩余拼音缓冲。
+ * 选中候选：整词候选直接消耗整串拼音；单字候选消耗第一个音节。
  * 例：pick('qingyunian', '庆') → { char: '庆', rest: 'yunian' }
+ *     pick('qingyunian', '庆余年') → { char: '庆余年', rest: '' }
  */
 export function pickPinyinCandidate(input: string, char: string): { char: string; rest: string } {
-  const { rest } = splitFirstPinyin(input)
+  const normalized = normalizePinyinInput(input)
+  const bare = normalized.replace(/'/g, '')
+  if (char.length > 1) {
+    const words = bare && PINYIN_PHRASES[bare]
+    if (words && words.indexOf(char) >= 0) return { char, rest: '' }
+  }
+  const { rest } = splitFirstPinyin(normalized)
   return { char, rest: rest.replace(/^'+/, '') }
 }
 
 /** 展示用：给拼音缓冲加上音节间隔（qing'yunian → qing yu nian） */
 export function formatPinyinBuffer(input: string): string {
-  let s = (input || '').replace(/^'+/, '')
+  let s = normalizePinyinInput(input).replace(/^'+/, '')
   if (!s) return ''
   const parts: string[] = []
   let guard = 0

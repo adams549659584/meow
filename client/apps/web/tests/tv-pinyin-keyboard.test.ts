@@ -64,4 +64,21 @@ describe('TV 拼音键盘：候选与选字', () => {
     expect(formatPinyinBuffer('qingyunian')).toBe('qing yu nian')
     expect(formatPinyinBuffer("xi'an")).toBe('xi an')
   })
+
+  it('多拼整词：qingyunian / qingyvnian 都能出「庆余年」并直接上屏', () => {
+    expect(formatPinyinBuffer('qingyvnian')).toBe('qing yu nian')
+    expect(splitFirstPinyin('qingyvnian')).toEqual({ first: 'qing', rest: 'yunian' })
+    expect(getPinyinCandidates('qingyunian')[0]).toBe('庆余年')
+    expect(getPinyinCandidates('qingyvnian')).toContain('庆余年')
+    expect(getPinyinCandidates('qingyunian').length).toBeLessThanOrEqual(16)
+    expect(pickPinyinCandidate('qingyunian', '庆余年')).toEqual({ char: '庆余年', rest: '' })
+    expect(pickPinyinCandidate('qingyvnian', '庆余年')).toEqual({ char: '庆余年', rest: '' })
+  })
+
+  it('常用多音节词也能直接出整词候选（电影/中国/狂飙/你的名字）', () => {
+    expect(getPinyinCandidates('dianying')).toContain('电影')
+    expect(getPinyinCandidates('zhongguo')).toContain('中国')
+    expect(getPinyinCandidates('kuangbiao')).toContain('狂飙')
+    expect(getPinyinCandidates('nidemingzi')).toContain('你的名字')
+  })
 })
