@@ -406,3 +406,23 @@ html[data-legacy-css='1'] .hero-facts > * {
     padding-bottom: 0.375rem !important;
   }
 }
+
+/* ── 14. Tailwind v4 的 rounded-full / TV 搜索条在老内核的兜底 ──────
+ * Tailwind v4 把 rounded-full 输出成 border-radius: 3.40282e38px，
+ * Chromium 66 对超大值解析失败 → 搜索框、按钮和胶囊全部变成直角。
+ * 另外 tokens 里老内核的 .search-bar-glass 背景规则写在 TV landscape
+ * 透明规则之后，同特异性把它盖掉 → 整个搜索栏出现一块矩形底色。
+ */
+html[data-legacy-css='1'] .rounded-full {
+  border-radius: 9999px;
+}
+@media (orientation: landscape) {
+  html[data-tv='1'][data-legacy-css='1'] .search-bar-glass {
+    background: transparent !important;
+    border-radius: 0;
+    padding: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
