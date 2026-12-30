@@ -10,10 +10,26 @@ public class Handler {
     t.setDaemon(true);
     return t;
   });
-  public Handler() {}
-  public Handler(Looper looper) {}
+  private final Looper looper;
+
+  public Handler() {
+    Looper current = Looper.myLooper();
+    this.looper = current != null ? current : Looper.getMainLooper();
+  }
+
+  public Handler(Looper looper) {
+    this.looper = looper != null ? looper : Looper.getMainLooper();
+  }
+
+  public Looper getLooper() {
+    return looper;
+  }
+
   public boolean post(Runnable r){ if (r != null) EXEC.execute(r); return true; }
   public boolean postDelayed(Runnable r,long d){ return post(r); }
+  public boolean postAtFrontOfQueue(Runnable r){ return post(r); }
+  public boolean postAtTime(Runnable r, long uptimeMillis){ return post(r); }
+  public boolean postAtTime(Runnable r, Object token, long uptimeMillis){ return post(r); }
   public void removeCallbacks(Runnable r){}
   public void removeCallbacksAndMessages(Object token){}
 }
